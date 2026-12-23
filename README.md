@@ -394,6 +394,13 @@ Bei einer Neuinstallation erzeugt `recordloom-deploy` sie aus
 späteren Läufen ergänzt es nur fehlende Werte, eigene Änderungen bleiben
 erhalten.
 
+`TRUSTED_HOSTS` nennt durch Komma getrennt die Namen und Adressen, unter
+denen die App aufgerufen wird. Fehlt der Wert, trägt `recordloom-deploy` den
+Host aus `APP_URL`, `<hostname>`, `<hostname>.local` und alle IPv4-Adressen
+des Servers ein. Einen vorhandenen Wert ändert es nicht, warnt aber, wenn eine
+aktuelle Adresse fehlt (z.B. nach einem Wechsel der IP-Adresse oder des
+Hostnamens).
+
 Mail-Server und Empfänger des Mail-Backups kann das Skript nicht kennen:
 `BACKUP_MAIL_TO` bleibt leer und `MAIL_MAILER=log` aus `.env.example`. Beides
 muss von Hand eingetragen werden, sonst bricht jedes Update ab (siehe
@@ -439,7 +446,11 @@ damit Links, Weiterleitungen und sichere Cookies stimmen:
 ```
 TRUSTED_PROXIES=192.168.1.5        # IP-Adresse des Proxys, mehrere durch Komma getrennt
 APP_URL=https://platten.example.org
+TRUSTED_HOSTS=platten.example.org,recordloom,recordloom.local,192.0.2.10
 ```
+
+In `TRUSTED_HOSTS` muss jeder Name stehen, den der Proxy an den Container
+weiterreicht. Ein vorhandener Wert wird nicht automatisch ergänzt.
 
 Leer (Standard) vertraut recordLoom keinem Proxy. `*` nur verwenden, wenn
 der Container ausschließlich über den Proxy erreichbar ist.
@@ -705,6 +716,7 @@ Repository (`curl … | bash`) über HTTPS.
 | Installer bricht ab                       | Meldung im Terminal bzw. in `/var/log/recordloom-install.log`; der Installer kann einfach erneut gestartet werden |
 | Deploy bricht ab                          | Die Ausgabe steht auch in `/var/log/recordloom-deploy.log`. Der Wartungsmodus wird trotzdem beendet. Fehler beheben und `sudo recordloom-deploy` erneut ausführen, bis es durchläuft – vorher können Code und Datenbank auf unterschiedlichem Stand sein |
 | „Das Mail-Backup ist fehlgeschlagen“     | Es wurde nichts geändert. `BACKUP_MAIL_TO` und `MAIL_*` in der `.env` prüfen, testen mit `cd /var/www/recordLoom && sudo -u www-data php artisan backup:mail --force`; notfalls `sudo recordloom-deploy --no-mail-backup` |
+| „400 Bad Request“                         | Der aufgerufene Name bzw. die IP-Adresse fehlt in `TRUSTED_HOSTS` in der `.env`: ergänzen, dann `sudo recordloom-deploy` |
 | Fehlerseite / HTTP 500                    | `sudo tail -n 50 /var/www/recordLoom/storage/logs/laravel-$(date +%F).log` |
 | `.env` geändert, aber keine Wirkung       | `sudo recordloom-deploy` (erkennt die Änderung) oder schneller `cd /var/www/recordLoom && sudo -u www-data php artisan optimize` |
 | „Bereits aktuell“, es soll aber neu gebaut werden | `sudo recordloom-deploy --force`               |

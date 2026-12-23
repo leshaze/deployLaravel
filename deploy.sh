@@ -171,6 +171,7 @@ main() {
             # Der Cronjob wird auch ohne Update geprüft und bei Bedarf neu
             # geschrieben, damit der Scheduler nicht unbemerkt stillsteht.
             setup_cron
+            check_trusted_hosts
             step "Bereits aktuell - nichts zu tun (neu bauen mit: recordloom-deploy --force)"
             exit 0
         fi
@@ -238,6 +239,7 @@ main() {
     env_value BACKUP_INTERVAL_DAYS 1 "$new_env"
     env_value DISCOGS_NIGHTLY_PRICES false "$new_env"
     env_value DISCOGS_PRICE_INTERVAL_HOURS 24 "$new_env"
+    set_trusted_hosts "$new_env"
 
     if [ ! -f database/database.sqlite ]; then
         as_app touch database/database.sqlite
@@ -620,6 +622,54 @@ mail_backup_problem() {
         echo "MAIL_MAILER=${mailer:-log} in $APP_DIR/.env verschickt keine Mails (z.B. smtp mit MAIL_HOST usw. eintragen)"
     else
         return 1
+    fi
+}
+
+# Namen und IPv4-Adressen dieses Servers, unter denen die App aufgerufen wird:
+# Host aus APP_URL, Rechnername (auch mit .local) und alle Adressen.
+server_hosts() {
+    local url_host name ip
+    url_host="$(env_get APP_URL)"
+    url_host="${url_host#*://}"
+    url_host="${url_host%%[/:]*}"
+    name="$(hostname)"
+    {
+        echo "$url_host"
+        echo "$name"
+        echo "$name.local"
+        for ip in $(hostname -I 2>/dev/null); do
+            case "$ip" in *:*) ;; *) echo "$ip" ;; esac
+        done
+    } | awk '/^[A-Za-z0-9.-]+$/ && !seen[tolower($0)]++' | paste -sd, -
+}
+
+# set_trusted_hosts NEUE_ENV: TRUSTED_HOSTS ergänzen, wenn der Wert fehlt oder
+# leer ist. Ein vorhandener Wert bleibt, wird aber geprüft.
+set_trusted_hosts() {
+    local force="$1"
+    if [ -z "$(env_get TRUSTED_HOSTS)" ]; then
+        force=1
+    fi
+    env_value TRUSTED_HOSTS "$(server_hosts)" "$force"
+    check_trusted_hosts
+}
+
+# Warnen, wenn in TRUSTED_HOSTS ein Name oder eine Adresse des Servers fehlt
+# (z.B. nach einem Wechsel der IP-Adresse).
+check_trusted_hosts() {
+    local current wanted host missing=""
+    current="$(env_get TRUSTED_HOSTS | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    [ -n "$current" ] || return 0
+    wanted="$(server_hosts)"
+    for host in ${wanted//,/ }; do
+        case ",$current," in
+            *",${host,,},"*) ;;
+            *) missing="${missing:+$missing, }$host" ;;
+        esac
+    done
+    if [ -n "$missing" ]; then
+        warn "In TRUSTED_HOSTS ($APP_DIR/.env) fehlt: $missing"
+        warn "Soll die App darunter erreichbar sein, den Wert ergänzen und recordloom-deploy ausführen."
     fi
 }
 
