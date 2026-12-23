@@ -497,19 +497,12 @@ EOF
     # noch nicht deployt.
     case "$APP_REPO" in
         git@* | ssh://*)
-            # Dieselben Orte, an denen recordloom-deploy einen Schlüssel sucht.
-            local key_found=0 key sudo_home=""
-            if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-                sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-            fi
-            for key in "$APP_SSH_KEY" "$CONF_DIR/deploy_key" /root/.ssh/id_ed25519 /root/.ssh/id_rsa \
-                ${sudo_home:+"$sudo_home/.ssh/id_ed25519" "$sudo_home/.ssh/id_rsa"}; do
-                if [ -n "$key" ] && [ -f "$key" ]; then
-                    key_found=1
-                    break
-                fi
-            done
-            if [ -z "$APP_SSH_KEY" ] && [ "$key_found" = "0" ]; then
+            # Dieselbe Regel wie in recordloom-deploy: automatisch nur der
+            # Deploy-Key, andere Schlüssel nur über APP_SSH_KEY.
+            case "$APP_SSH_KEY" in
+                */.ssh/*) warn "APP_SSH_KEY liegt in einem .ssh-Verzeichnis - besser einen eigenen Deploy-Key verwenden" ;;
+            esac
+            if [ -z "$APP_SSH_KEY" ] && [ ! -f "$CONF_DIR/deploy_key" ]; then
                 step "Deploy-Key für das private Repository erzeugen"
                 ssh-keygen -q -t ed25519 -N "" -C "recordloom-deploy@$(hostname)" -f "$CONF_DIR/deploy_key"
                 chmod 600 "$CONF_DIR/deploy_key"
@@ -520,6 +513,7 @@ EOF
                 echo
                 cat "$CONF_DIR/deploy_key.pub"
                 echo
+                echo "Schlüssel aus ~/.ssh werden nicht automatisch verwendet (siehe README)."
                 echo "Danach die Installation abschließen mit:  recordloom-deploy"
                 echo "Log: $LOG_FILE"
                 exit 0

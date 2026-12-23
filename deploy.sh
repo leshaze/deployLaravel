@@ -54,7 +54,7 @@ main() {
     APP_NAME="${APP_NAME:-recordLoom}"
     # recordLoom ist privat: Zugriff per SSH mit Deploy-Key (siehe README).
     APP_REPO="${APP_REPO:-git@github.com:leshaze/recordLoom.git}"
-    # Privater SSH-Schlüssel ohne Passphrase (leer = automatisch suchen)
+    # Privater SSH-Schlüssel ohne Passphrase (leer = /etc/recordloom/deploy_key)
     APP_SSH_KEY="${APP_SSH_KEY:-}"
     APP_BRANCH="${APP_BRANCH:-main}"
     APP_DIR="${APP_DIR:-/var/www/recordLoom}"
@@ -144,6 +144,7 @@ main() {
         step "Repository klonen"
         install -d -o "$APP_USER" -g "$APP_GROUP" -m 755 "$APP_DIR"
         as_app git clone --branch "$APP_BRANCH" "$APP_REPO" "$APP_DIR"
+        drop_git_ssh
         cd "$APP_DIR"
     else
         cd "$APP_DIR"
@@ -156,6 +157,7 @@ main() {
         step "Neuesten Stand holen"
         as_app git remote set-url origin "$APP_REPO"
         as_app git fetch --prune origin "+refs/heads/$APP_BRANCH:refs/remotes/origin/$APP_BRANCH"
+        drop_git_ssh
 
         # Nichts zu tun, wenn seit dem letzten erfolgreichen Lauf weder Code
         # noch Einstellungen, .env, PHP oder Node.js geändert wurden.
@@ -449,10 +451,9 @@ validate_settings() {
 }
 
 # SSH für Git einrichten, wenn das Repository per SSH angesprochen wird.
-# www-data kann den Schlüssel von root nicht lesen. Er wird deshalb nur für
-# die Dauer des Deployments nach /run kopiert (root gehörend, für www-data
-# lesbar) und danach wieder gelöscht: So bleibt bei einer Lücke in der
-# Web-App kein Schlüssel liegen, mit dem sich jemand bei GitHub anmelden kann.
+# www-data kann den Schlüssel von root nicht lesen. Er wird deshalb nach /run
+# kopiert (root gehörend, für www-data lesbar) und direkt nach dem Holen des
+# Codes wieder gelöscht (drop_git_ssh).
 setup_git_ssh() {
     # Frühere Versionen haben den Schlüssel dauerhaft hierhin kopiert.
     rm -rf "$APP_HOME/.ssh"
@@ -460,31 +461,33 @@ setup_git_ssh() {
         git@* | ssh://*) ;;
         *) return 0 ;;
     esac
-    SSH_KEY_SOURCE="$APP_SSH_KEY"
-    if [ -z "$SSH_KEY_SOURCE" ]; then
-        local candidate candidates=(/etc/recordloom/deploy_key /root/.ssh/id_ed25519 /root/.ssh/id_rsa)
-        # Bei Aufruf mit sudo auch den Schlüssel des aufrufenden Benutzers.
-        if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-            local sudo_home
-            sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-            if [ -n "$sudo_home" ]; then
-                candidates+=("$sudo_home/.ssh/id_ed25519" "$sudo_home/.ssh/id_rsa")
-            fi
+    # Automatisch wird nur der Deploy-Key verwendet. Andere Schlüssel nur,
+    # wenn APP_SSH_KEY sie ausdrücklich nennt.
+    SSH_KEY_SOURCE="${APP_SSH_KEY:-/etc/recordloom/deploy_key}"
+    if [ ! -f "$SSH_KEY_SOURCE" ]; then
+        if [ -n "$APP_SSH_KEY" ]; then
+            error "Der in APP_SSH_KEY genannte Schlüssel fehlt: $APP_SSH_KEY"
+            error "Pfad in $CONF_FILE korrigieren oder die Zeile leeren (APP_SSH_KEY=\"\") und"
+            error "einen Deploy-Key anlegen:"
+        else
+            error "Kein Deploy-Key für $APP_REPO gefunden."
+            error "Schlüssel aus ~/.ssh (root oder sudo-Benutzer) werden nicht automatisch verwendet."
+            error "Deploy-Key anlegen:"
         fi
-        for candidate in "${candidates[@]}"; do
-            if [ -f "$candidate" ]; then
-                SSH_KEY_SOURCE="$candidate"
-                break
-            fi
-        done
-    fi
-    if [ -z "$SSH_KEY_SOURCE" ] || [ ! -f "$SSH_KEY_SOURCE" ]; then
-        error "Kein SSH-Schlüssel für $APP_REPO gefunden${APP_SSH_KEY:+ ($APP_SSH_KEY)}."
-        error "Vorhandenen Schlüssel eintragen:  APP_SSH_KEY=\"/home/<user>/.ssh/id_ed25519\" in $CONF_FILE"
-        error "oder neuen erzeugen:  ssh-keygen -t ed25519 -N '' -C recordloom-deploy -f /etc/recordloom/deploy_key"
-        error "und /etc/recordloom/deploy_key.pub bei GitHub als Deploy-Key des Repositorys hinterlegen."
+        error "  mkdir -p /etc/recordloom"
+        error "  ssh-keygen -t ed25519 -N '' -C recordloom-deploy -f /etc/recordloom/deploy_key"
+        error "  cat /etc/recordloom/deploy_key.pub"
+        error "Die ausgegebene Zeile bei GitHub eintragen: Repository → Settings → Deploy keys,"
+        error "ohne Schreibzugriff. Danach erneut: recordloom-deploy"
+        error "An der App wurde nichts geändert."
         exit 1
     fi
+    case "$SSH_KEY_SOURCE" in
+        */.ssh/*)
+            warn "APP_SSH_KEY zeigt auf einen Schlüssel in einem .ssh-Verzeichnis ($SSH_KEY_SOURCE)."
+            warn "Besser einen eigenen Deploy-Key mit reinem Lesezugriff verwenden (siehe README)."
+            ;;
+    esac
     if ! ssh-keygen -y -P "" -f "$SSH_KEY_SOURCE" >/dev/null 2>&1; then
         error "Der SSH-Schlüssel $SSH_KEY_SOURCE ist ungültig oder mit einer Passphrase geschützt."
         error "Das Deployment läuft ohne Rückfragen und braucht einen Schlüssel ohne Passphrase (siehe README)."
@@ -509,6 +512,16 @@ Host *
 EOF
     chmod 644 "$SSH_TMP/known_hosts" "$SSH_TMP/config"
     APP_GIT_SSH="ssh -F $SSH_TMP/config"
+}
+
+# Ab hier braucht Git kein Netz mehr, der Schlüssel wird deshalb sofort
+# entfernt. on_exit räumt zur Absicherung ebenfalls auf.
+drop_git_ssh() {
+    if [ -n "${SSH_TMP:-}" ]; then
+        rm -rf "$SSH_TMP"
+    fi
+    SSH_TMP=""
+    APP_GIT_SSH=""
 }
 
 # Kennung des Zustands, der zuletzt erfolgreich deployt wurde: Commit, dieses

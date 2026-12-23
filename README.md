@@ -60,9 +60,8 @@ Passphrase haben, weil das Deploy-Skript ohne Rückfragen läuft. Die
 ausführliche Anleitung mit Test und häufigen Fehlern steht unter
 [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 
-Gibt es auf dem System schon einen passenden Schlüssel (z.B.
-`/root/.ssh/id_ed25519`, der bei GitHub hinterlegt ist), kann dieser Schritt
-entfallen, siehe [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
+Ein anderer Schlüssel wird nur verwendet, wenn `APP_SSH_KEY` ihn nennt, siehe
+[SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 
 **2. Installer starten:**
 
@@ -70,7 +69,7 @@ entfallen, siehe [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 curl -fsSL https://raw.githubusercontent.com/leshaze/deployLaravel/main/installer.sh | bash
 ```
 
-Findet der Installer keinen Schlüssel, erzeugt er selbst
+Fehlt der Deploy-Key (und ist `APP_SSH_KEY` leer), erzeugt der Installer selbst
 `/etc/recordloom/deploy_key`, zeigt den öffentlichen Schlüssel an und hält
 vor dem Deployment an. Nach dem Eintragen bei GitHub die Installation mit
 `recordloom-deploy` abschließen.
@@ -240,7 +239,7 @@ sudo recordloom-deploy
 | ---------------- | ------------------------------------------- | ----------------------------------------------------------- |
 | `APP_BRANCH`     | `main`                                      | Branch von recordLoom, der deployt wird                     |
 | `APP_REPO`       | `git@github.com:leshaze/recordLoom.git`     | Git-Repository der App (SSH)                                |
-| `APP_SSH_KEY`    | *(automatisch)*                             | Privater SSH-Schlüssel für das Repository, siehe unten      |
+| `APP_SSH_KEY`    | *(leer: `/etc/recordloom/deploy_key`)*      | Privater SSH-Schlüssel für das Repository, siehe unten      |
 | `APP_DIR`        | `/var/www/recordLoom`                       | Installationsverzeichnis                                    |
 | `APP_URL`        | *(vom Installer)*                           | Adresse der App (für die `.env` einer Neuinstallation)      |
 | `APP_NAME`       | `recordLoom`                                | Name der App (für die `.env` einer Neuinstallation)         |
@@ -359,29 +358,25 @@ Ein gelöschter Deploy-Key funktioniert sofort nicht mehr – sinnvoll, wenn ein
 Server ausgemustert wird oder der Schlüssel in falsche Hände geraten sein
 könnte.
 
-#### Wo das Skript den Schlüssel sucht
+#### Welchen Schlüssel das Skript verwendet
 
 Git läuft als `www-data`, der Schlüssel von root ist für diesen Benutzer
-nicht lesbar. `recordloom-deploy` kopiert ihn deshalb für die Dauer des
-Deployments nach `/run/recordloom-ssh.*` (mit eigener SSH-Konfiguration und
-dem Host-Schlüssel von GitHub) und löscht die Kopie am Ende wieder. Außerhalb
-eines Deployments kann die Web-App den Schlüssel also nicht lesen. Der
-Schlüssel wird in dieser Reihenfolge gesucht:
+nicht lesbar. `recordloom-deploy` kopiert ihn deshalb nach
+`/run/recordloom-ssh.*` (mit eigener SSH-Konfiguration und dem Host-Schlüssel
+von GitHub) und löscht die Kopie direkt nach `git clone` bzw. `git fetch`,
+also bevor Composer und npm starten. Verwendet wird:
 
 1. `APP_SSH_KEY` aus `recordloom.conf`, falls gesetzt
-2. `/etc/recordloom/deploy_key`
-3. `/root/.ssh/id_ed25519`, `/root/.ssh/id_rsa`
-4. bei Aufruf mit `sudo`: `~/.ssh/id_ed25519` bzw. `~/.ssh/id_rsa` des
-   aufrufenden Benutzers
+2. sonst `/etc/recordloom/deploy_key`
 
-Welchem Benutzer der Schlüssel gehört, ist egal: Das Skript läuft als root
-und kann ihn überall lesen. Liegt er woanders oder wird `recordloom-deploy`
-direkt als root bzw. per Cron gestartet, den Pfad in `recordloom.conf`
-eintragen:
+Schlüssel aus `~/.ssh` werden nicht automatisch gesucht. Zeigt `APP_SSH_KEY`
+in ein `.ssh`-Verzeichnis, warnt das Skript: Persönliche Schlüssel haben meist
+Schreibzugriff auf alle eigenen Repositories.
 
-```bash
-APP_SSH_KEY="/home/pi/.ssh/id_ed25519"
-```
+**Umstellung einer bestehenden Installation**, die bisher ohne `APP_SSH_KEY`
+einen persönlichen Schlüssel verwendet hat: `recordloom-deploy` bricht vor dem
+Wartungsmodus mit einer Meldung ab. Einen Deploy-Key wie oben (Schritte 1 bis
+3) anlegen und eintragen, danach `recordloom-deploy` erneut ausführen.
 
 Ältere Installationen mit der früheren HTTPS-Adresse
 stellt `recordloom-deploy` automatisch auf SSH um.
@@ -661,9 +656,9 @@ wird:
   root, führt aber alles, was Dateien der App anfasst (Git, Composer, npm,
   `artisan`, `.env`, Rechte, Datenbank-Sicherung), als `www-data` aus. Ein
   untergeschobener Symlink kann so keine Systemdatei treffen.
-- **Der SSH-Schlüssel liegt nur während des Deployments** für `www-data`
-  lesbar vor. Trotzdem am besten einen Deploy-Key verwenden (nur dieses
-  Repository, nur lesen) und nicht den persönlichen GitHub-Schlüssel.
+- **Der SSH-Schlüssel liegt nur beim Holen des Codes** für `www-data`
+  lesbar vor. Verwendet wird ein Deploy-Key (nur dieses Repository, nur
+  lesen), nicht der persönliche GitHub-Schlüssel.
 - **Datenbank, Uploads, Logs und `.env`** sind für andere Benutzer des
   Systems nicht lesbar; Sicherungen liegen in einem Verzeichnis nur für root.
 - **nginx** liefert nur `public/` aus, führt ausschließlich `index.php` aus,
@@ -734,7 +729,7 @@ daneben verwendet.
 | --------------------------- | ----------------------------------------------------- |
 | Einstellungen des Deploys   | `/etc/recordloom/recordloom.conf`                     |
 | Deploy-Key (privat / öffentlich) | `/etc/recordloom/deploy_key`, `/etc/recordloom/deploy_key.pub` |
-| SSH-Kopie während des Deployments | `/run/recordloom-ssh.*` (wird danach gelöscht)   |
+| SSH-Kopie beim Holen des Codes | `/run/recordloom-ssh.*` (wird danach gelöscht)      |
 | Deploy-Skript               | `/usr/local/sbin/recordloom-deploy`                   |
 | App                         | `/var/www/recordLoom`                                 |
 | Konfiguration der App       | `/var/www/recordLoom/.env`                            |
