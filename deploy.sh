@@ -61,7 +61,7 @@ main() {
     APP_URL="${APP_URL:-}"
     APP_TIMEZONE="${APP_TIMEZONE:-Europe/Berlin}"
     PHP_VERSION="${PHP_VERSION:-}"
-    NODE_MIN="${NODE_MIN:-24}"
+    NODE_MIN="${NODE_MIN:-24.24.0}"
     SEED_DEMO_DATA="${SEED_DEMO_DATA:-0}"
     KEEP_BACKUPS="${KEEP_BACKUPS:-14}"
     # 1 = vor jedem Update die Datenbank per Mail verschicken (backup:mail von
@@ -71,6 +71,10 @@ main() {
     APP_HOME=/var/lib/recordloom
     BACKUP_DIR=/var/backups/recordloom
     validate_settings
+    # Ältere recordloom.conf nennen noch eine niedrigere Mindestversion.
+    if dpkg --compare-versions "$NODE_MIN" lt 24.24.0; then
+        NODE_MIN=24.24.0
+    fi
     APP_GROUP="$(id -gn "$APP_USER")"
 
     # Nur ein Deployment gleichzeitig.
@@ -92,12 +96,9 @@ main() {
     done
     PHP_FPM_SERVICE="$("$PHP_BIN" -r 'echo "php".PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION."-fpm";')"
 
-    if ! dpkg --compare-versions "$(node -p 'process.versions.node')" ge "$NODE_MIN"; then
-        warn "Node.js $(node -v) ist älter als $NODE_MIN - bitte installer.sh erneut ausführen"
-    fi
-
     install -d -o "$APP_USER" -g "$APP_GROUP" -m 750 "$APP_HOME"
     install -d -o root -g root -m 700 "$BACKUP_DIR"
+    check_versions
 
     MAINTENANCE=0
     SSH_TMP=""
@@ -353,6 +354,32 @@ main() {
         # recordLoom hat keine Registrierung: Ohne Admin kommt niemand hinein.
         info "Ersten Admin anlegen (fragt nach dem Passwort):"
         info "  cd $APP_DIR && sudo -u $APP_USER $PHP_BIN artisan user:admin du@example.com --name=\"Dein Name\""
+    fi
+}
+
+# Warnt bei jedem Lauf, wenn PHP, Node.js oder Composer unter der
+# Mindestversion liegen oder ein Neustart aussteht. Bricht nicht ab.
+check_versions() {
+    local version min=""
+    version="$("$PHP_BIN" -r 'echo PHP_VERSION;')"
+    case "$version" in
+        8.4.*) min=8.4.29 ;;
+        8.5.*) min=8.5.14 ;;
+    esac
+    if [ -n "$min" ] && dpkg --compare-versions "$version" lt "$min"; then
+        warn "PHP $version ist älter als $min - bitte installer.sh erneut ausführen"
+    fi
+    version="$(node -p 'process.versions.node')"
+    if dpkg --compare-versions "$version" lt "$NODE_MIN"; then
+        warn "Node.js $version ist älter als $NODE_MIN - bitte installer.sh erneut ausführen"
+    fi
+    version="$(as_app composer --version --no-ansi 2>/dev/null |
+        sed -n 's/^Composer[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -n1 || true)"
+    if [ -n "$version" ] && dpkg --compare-versions "$version" lt 2.10.3; then
+        warn "Composer $version ist älter als 2.10.3 - bitte installer.sh erneut ausführen"
+    fi
+    if [ -f /var/run/reboot-required ]; then
+        warn "Nach einem Update steht ein Neustart aus - bitte bei Gelegenheit neu starten (reboot)"
     fi
 }
 

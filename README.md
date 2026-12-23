@@ -36,7 +36,7 @@ Ein LXC-Container in Proxmox (*Create CT*):
 | Netzwerk         | feste IP-Adresse oder DHCP-Reservierung, damit die Adresse der App gleich bleibt |
 
 Internetzugang ist während der Installation nötig. recordLoom braucht
-PHP ≥ 8.4 (in Debian 13 enthalten) und Node.js ≥ 24 (kommt von NodeSource).
+PHP ≥ 8.4 (in Debian 13 enthalten) und Node.js ≥ 24.24.0 (kommt von NodeSource).
 
 ## Installation
 
@@ -139,12 +139,13 @@ auch `sudo` ein; als root kann es vor den Befehlen entfallen.
 1. System aktualisieren (`apt full-upgrade`), Zeitzone setzen
 2. PHP ≥ 8.4 mit allen Erweiterungen für Laravel, dompdf und die
    Cover-Vorschaubilder (gd) installieren, Upload-Limit 16 MB
-3. Composer (Prüfsumme wird online abgeglichen), Node.js ≥ 24, cron und sudo installieren
+3. Composer (Prüfsumme wird online abgeglichen), Node.js ≥ 24.24.0, cron und sudo installieren
 4. nginx mit HTTPS (selbst signiertes Zertifikat, 10 Jahre gültig) und
    Umleitung von HTTP auf HTTPS einrichten; alte, von Hand angelegte
    nginx-Seiten für die App werden deaktiviert. IPv6 wird nur verwendet,
    wenn der Container es hat.
-5. `/etc/recordloom/recordloom.conf` schreiben, `recordloom-deploy`
+5. Automatische Sicherheitsupdates einrichten
+6. `/etc/recordloom/recordloom.conf` schreiben, `recordloom-deploy`
    installieren und die App deployen (ohne SSH-Schlüssel vorher einen
    Deploy-Key erzeugen, siehe oben)
 
@@ -159,6 +160,7 @@ Desktop-Hilfsprogramme oder Übersetzungen mitbringen.
 | PHP      | `php8.x-` `fpm cli common sqlite3 mbstring xml curl gd intl` (+ `opcache` bis PHP 8.4) |
 | Node.js  | `nodejs` (NodeSource, mit npm); dafür einmalig `gpg` |
 | Web      | `nginx` |
+| Updates  | `unattended-upgrades` (abschaltbar) |
 | Optional | `avahi-daemon` (mDNS), `ufw`, `fail2ban python3-systemd nftables`, `iw` (nur mit WLAN) |
 
 Kleine X11-Bibliotheken (`libx11-6`, `libxpm4`) kommen trotzdem mit: Sie
@@ -192,10 +194,11 @@ Diese Werte gelten nur für den Installer und werden als Umgebungsvariable über
 | `APP_URL`                | `https://<hostname>.local` | Adresse der App; wird in `recordloom.conf` gespeichert (ohne laufendes mDNS die IP) |
 | `PHP_VERSION`            | *(automatisch)*         | PHP-Version erzwingen, z.B. `8.5` (mindestens 8.4)            |
 | `NODE_MAJOR`             | `24`                    | NodeSource-Version, falls Node.js nachinstalliert werden muss |
-| `NODE_MIN`               | `24`                    | Mindestversion von Node.js                                    |
+| `NODE_MIN`               | `24.24.0`               | Mindestversion von Node.js                                    |
 | `ENABLE_FIREWALL`        | Container `0`, sonst `1` | ufw einrichten                                               |
 | `ENABLE_FAIL2BAN`        | Container `0`, sonst `1` | fail2ban einrichten                                          |
 | `ENABLE_MDNS`            | `1`                     | avahi für `https://<hostname>.local`                          |
+| `ENABLE_AUTO_UPDATES`    | `1`                     | Sicherheitsupdates automatisch einspielen, siehe [Automatische Sicherheitsupdates](#automatische-sicherheitsupdates); wird in `recordloom.conf` gespeichert |
 | `LOCK_ROOT`              | `auto`                  | root-Passwort sperren und Root-Login per SSH verbieten; `auto` = nur, wenn ein anderer Benutzer sudo-Rechte hat |
 | `APP_HOSTNAME`           | *(unverändert)*         | Neuer Hostname (nur Raspberry Pi; im Container in Proxmox setzen) |
 | `SWAP_SIZE_MB`           | `1024`                  | Swap-Größe (nur Raspberry Pi mit `dphys-swapfile`)            |
@@ -490,6 +493,26 @@ Skripts kommen auf das System, wenn der Installer erneut läuft, oder direkt mit
 sudo curl -fsSLo /usr/local/sbin/recordloom-deploy https://raw.githubusercontent.com/leshaze/deployLaravel/main/deploy.sh
 ```
 
+### Automatische Sicherheitsupdates
+
+Der Installer richtet `unattended-upgrades` ein, auch im Container. Täglich
+werden Updates aus Debian-Security eingespielt, außerdem aus NodeSource und
+Sury, falls diese Quellen eingerichtet sind. Ein Neustart passiert nie
+automatisch; steht einer aus, weisen Installer und `recordloom-deploy` darauf
+hin.
+
+Composer ist kein apt-Paket und wird nur aktualisiert, wenn der Installer
+erneut läuft. `recordloom-deploy` warnt bei jedem Lauf, wenn PHP (8.4.29 bzw.
+8.5.14), Node.js (24.24.0) oder Composer (2.10.3) älter als die
+Mindestversion sind.
+
+```bash
+sudo unattended-upgrade --dry-run --debug      # was würde eingespielt?
+cat /var/log/unattended-upgrades/unattended-upgrades.log
+```
+
+Abschalten: Installer mit `ENABLE_AUTO_UPDATES=0` ausführen.
+
 ## Scheduler (Mail-Backup, Discogs-Preise)
 
 `recordloom-deploy` schreibt `/etc/cron.d/recordloom` und prüft bei jedem
@@ -685,7 +708,7 @@ Repository (`curl … | bash`) über HTTPS.
 | Fehlerseite / HTTP 500                    | `sudo tail -n 50 /var/www/recordLoom/storage/logs/laravel-$(date +%F).log` |
 | `.env` geändert, aber keine Wirkung       | `sudo recordloom-deploy` (erkennt die Änderung) oder schneller `cd /var/www/recordLoom && sudo -u www-data php artisan optimize` |
 | „Bereits aktuell“, es soll aber neu gebaut werden | `sudo recordloom-deploy --force`               |
-| Warnung „Node.js … ist älter als 24“      | Installer erneut ausführen                                     |
+| Warnung „PHP / Node.js / Composer … ist älter als …“ | Installer erneut ausführen                          |
 | Im Container starten Dienste nicht (z.B. nginx, php-fpm, cron) | In Proxmox unter *Container → Options → Features* **Nesting** aktivieren und den Container neu starten |
 | App im Netz nicht erreichbar              | Proxmox-Firewall des Containers bzw. Datacenters: TCP 80 und 443 erlauben |
 | Links in Mails zeigen auf die falsche Adresse | `APP_URL` in der `.env` korrigieren, danach `php artisan optimize` |
@@ -738,6 +761,7 @@ daneben verwendet.
 | Laravel-Logs                | `/var/www/recordLoom/storage/logs/`                   |
 | Datenbank-Sicherungen, Patches | `/var/backups/recordloom/`                         |
 | Scheduler-Cronjob           | `/etc/cron.d/recordloom`                              |
+| Automatische Updates        | `/etc/apt/apt.conf.d/52recordloom-unattended`, `20auto-upgrades` |
 | Installer-Protokoll         | `/var/log/recordloom-install.log`                     |
 | Deploy-Protokoll            | `/var/log/recordloom-deploy.log`                      |
 | Zuletzt deployter Stand     | `/etc/recordloom/last-deploy`                         |

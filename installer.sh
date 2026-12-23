@@ -36,6 +36,9 @@ main() {
     KEEP_BACKUPS="${KEEP_BACKUPS:-14}"
     MAIL_BACKUP_BEFORE_DEPLOY="${MAIL_BACKUP_BEFORE_DEPLOY:-$(conf_get MAIL_BACKUP_BEFORE_DEPLOY)}"
     MAIL_BACKUP_BEFORE_DEPLOY="${MAIL_BACKUP_BEFORE_DEPLOY:-1}"
+    # Sicherheitsupdates des Systems automatisch einspielen (auch im Container).
+    ENABLE_AUTO_UPDATES="${ENABLE_AUTO_UPDATES:-$(conf_get ENABLE_AUTO_UPDATES)}"
+    ENABLE_AUTO_UPDATES="${ENABLE_AUTO_UPDATES:-1}"
     APP_NAME="${APP_NAME:-recordLoom}"
     # recordLoom ist privat: Zugriff per SSH mit Deploy-Key (siehe README).
     # Die frühere HTTPS-Adresse funktioniert ohne Anmeldung nicht mehr.
@@ -66,7 +69,7 @@ main() {
     # Node.js >= NODE_MIN mitbringt. recordLoom benötigt Node.js 24
     # (@zxing/library für den Barcode-Scan).
     NODE_MAJOR="${NODE_MAJOR:-24}"
-    NODE_MIN="${NODE_MIN:-24}"
+    NODE_MIN="${NODE_MIN:-24.24.0}"
     SWAP_SIZE_MB="${SWAP_SIZE_MB:-1024}"
     ENABLE_FIREWALL="${ENABLE_FIREWALL:-$container_default}"
     ENABLE_FAIL2BAN="${ENABLE_FAIL2BAN:-$container_default}"
@@ -399,6 +402,9 @@ EOF
     systemctl enable nginx
     systemctl reload-or-restart nginx
 
+    # ---------------------------------------------------- Automatische Updates
+    setup_auto_updates
+
     # -------------------------------------------------------------- Hardening
     if [ "$LOCK_ROOT" = "auto" ]; then
         if getent group sudo | cut -d: -f4 | grep -q '[^[:space:]]'; then
@@ -474,6 +480,7 @@ NODE_MIN="$NODE_MIN"
 SEED_DEMO_DATA="$SEED_DEMO_DATA"
 KEEP_BACKUPS="$KEEP_BACKUPS"
 MAIL_BACKUP_BEFORE_DEPLOY="$MAIL_BACKUP_BEFORE_DEPLOY"
+ENABLE_AUTO_UPDATES="$ENABLE_AUTO_UPDATES"
 EOF
     local script_dir=""
     if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
@@ -533,6 +540,9 @@ EOF
     done
     echo "Hinweis: Das Zertifikat ist selbst signiert - der Browser zeigt einmalig eine Warnung."
     echo "Updates einspielen: recordloom-deploy (als root)"
+    if [ -f /var/run/reboot-required ]; then
+        warn "Nach den Updates steht ein Neustart aus - bitte bei Gelegenheit neu starten (reboot)"
+    fi
     echo "Log: $LOG_FILE"
 }
 
@@ -564,7 +574,7 @@ validate_settings() {
     [[ "$KEEP_BACKUPS" =~ ^[0-9]{1,4}$ ]] || bad="KEEP_BACKUPS ($KEEP_BACKUPS)"
     [[ "$LOCK_ROOT" =~ ^(auto|0|1)$ ]] || bad="LOCK_ROOT ($LOCK_ROOT)"
     [[ "$DEPLOY_SCRIPT_URL" =~ ^https://[A-Za-z0-9._/-]+$ ]] || bad="DEPLOY_SCRIPT_URL ($DEPLOY_SCRIPT_URL)"
-    for flag in SEED_DEMO_DATA MAIL_BACKUP_BEFORE_DEPLOY ENABLE_MDNS ENABLE_FIREWALL ENABLE_FAIL2BAN DISABLE_WIFI_POWERSAVE REGENERATE_SSH_KEYS; do
+    for flag in SEED_DEMO_DATA MAIL_BACKUP_BEFORE_DEPLOY ENABLE_AUTO_UPDATES ENABLE_MDNS ENABLE_FIREWALL ENABLE_FAIL2BAN DISABLE_WIFI_POWERSAVE REGENERATE_SSH_KEYS; do
         [[ "${!flag}" =~ ^[01]$ ]] || bad="$flag (${!flag})"
     done
     if [ -n "$bad" ]; then
@@ -577,6 +587,46 @@ validate_settings() {
 conf_get() {
     [ -f "$CONF_DIR/recordloom.conf" ] || return 0
     sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$CONF_DIR/recordloom.conf" | tail -n1
+}
+
+# Sicherheitsupdates per unattended-upgrades einspielen, ohne automatischen
+# Neustart. Composer ist kein apt-Paket und wird nur vom Installer aktualisiert.
+setup_auto_updates() {
+    local conf=/etc/apt/apt.conf.d/52recordloom-unattended
+    local periodic=/etc/apt/apt.conf.d/20auto-upgrades
+    if [ "$ENABLE_AUTO_UPDATES" != "1" ]; then
+        rm -f "$conf"
+        if [ -f "$periodic" ] && grep -q 'deployLaravel' "$periodic"; then
+            rm -f "$periodic"
+        fi
+        info "Automatische Updates sind abgeschaltet (ENABLE_AUTO_UPDATES=0)"
+        return 0
+    fi
+    step "Automatische Sicherheitsupdates einrichten"
+    apt_install unattended-upgrades
+    {
+        echo '// Generiert von deployLaravel/installer.sh'
+        echo 'Unattended-Upgrade::Origins-Pattern {'
+        # ${distro_codename} ersetzt unattended-upgrades selbst.
+        # shellcheck disable=SC2016
+        echo '    "origin=Debian,codename=${distro_codename},label=Debian-Security";'
+        # shellcheck disable=SC2016
+        echo '    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";'
+        if [ -f /etc/apt/sources.list.d/nodesource.list ]; then
+            echo '    "site=deb.nodesource.com";'
+        fi
+        if [ -f /etc/apt/sources.list.d/php-sury.list ]; then
+            echo '    "site=packages.sury.org";'
+        fi
+        echo '};'
+        echo 'Unattended-Upgrade::Automatic-Reboot "false";'
+    } >"$conf"
+    printf '%s\n' '// Generiert von deployLaravel/installer.sh' \
+        'APT::Periodic::Update-Package-Lists "1";' \
+        'APT::Periodic::Unattended-Upgrade "1";' >"$periodic"
+    chmod 644 "$conf" "$periodic"
+    systemctl enable --now apt-daily.timer apt-daily-upgrade.timer ||
+        warn "apt-Timer konnten nicht aktiviert werden: systemctl status apt-daily.timer"
 }
 
 # avahi für <hostname>.local einrichten. Die Begrenzung "rlimit-nproc" lässt
