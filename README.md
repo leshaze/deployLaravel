@@ -449,6 +449,20 @@ APP_URL=https://platten.example.org
 TRUSTED_HOSTS=platten.example.org,recordloom,recordloom.local,192.0.2.10
 ```
 
+nginx bremst Anfragen an `/login`, `/forgot-password` und `/reset-password`
+je Client-Adresse (30 pro Minute, kurzzeitig bis 20 zusätzlich, danach Antwort
+429). Hinter einem Proxy teilen sich sonst alle dessen Adresse. Deshalb den
+Proxy in einer eigenen Datei eintragen, z.B.
+`/etc/nginx/conf.d/recordloom-realip.conf` (der Installer überschreibt sie
+nicht):
+
+```nginx
+set_real_ip_from 192.0.2.5;           # Adresse des Proxys
+real_ip_header X-Forwarded-For;
+```
+
+Danach `sudo nginx -t && sudo systemctl reload nginx`.
+
 In `TRUSTED_HOSTS` muss jeder Name stehen, den der Proxy an den Container
 weiterreicht. Ein vorhandener Wert wird nicht automatisch ergänzt.
 
@@ -699,7 +713,10 @@ wird:
 - **Datenbank, Uploads, Logs und `.env`** sind für andere Benutzer des
   Systems nicht lesbar; Sicherungen liegen in einem Verzeichnis nur für root.
 - **nginx** liefert nur `public/` aus, führt ausschließlich `index.php` aus,
-  sperrt versteckte Dateien und setzt Sicherheits-Header auf allen Antworten.
+  sperrt versteckte Dateien, setzt Sicherheits-Header auf allen Antworten und
+  bremst die Anmeldeseiten.
+- **Anfragen sind auf 1 MB begrenzt**, nur beim Hochladen von Covern und
+  CSV-Dateien auf 20 MB.
 - **Einstellungen werden geprüft**, bevor sie in Befehle, Cron- oder
   nginx-Konfiguration gelangen.
 
@@ -719,6 +736,7 @@ Repository (`curl … | bash`) über HTTPS.
 | Installer bricht ab                       | Meldung im Terminal bzw. in `/var/log/recordloom-install.log`; der Installer kann einfach erneut gestartet werden |
 | Deploy bricht ab                          | Die Ausgabe steht auch in `/var/log/recordloom-deploy.log`. Der Wartungsmodus wird trotzdem beendet. Fehler beheben und `sudo recordloom-deploy` erneut ausführen, bis es durchläuft – vorher können Code und Datenbank auf unterschiedlichem Stand sein |
 | „Das Mail-Backup ist fehlgeschlagen“     | Es wurde nichts geändert. `BACKUP_MAIL_TO` und `MAIL_*` in der `.env` prüfen, testen mit `cd /var/www/recordLoom && sudo -u www-data php artisan backup:mail --force`; notfalls `sudo recordloom-deploy --no-mail-backup` |
+| „429 Too Many Requests“ bei der Anmeldung | Kurz warten. Hinter einem Reverse-Proxy `set_real_ip_from` eintragen, siehe [Hinter einem Reverse-Proxy](#hinter-einem-reverse-proxy) |
 | „400 Bad Request“                         | Der aufgerufene Name bzw. die IP-Adresse fehlt in `TRUSTED_HOSTS` in der `.env`: ergänzen, dann `sudo recordloom-deploy` |
 | Fehlerseite / HTTP 500                    | `sudo tail -n 50 /var/www/recordLoom/storage/logs/laravel-$(date +%F).log` |
 | `.env` geändert, aber keine Wirkung       | `sudo recordloom-deploy` (erkennt die Änderung) oder schneller `cd /var/www/recordLoom && sudo -u www-data php artisan optimize` |
@@ -780,7 +798,7 @@ daneben verwendet.
 | Installer-Protokoll         | `/var/log/recordloom-install.log`                     |
 | Deploy-Protokoll            | `/var/log/recordloom-deploy.log`                      |
 | Zuletzt deployter Stand     | `/etc/recordloom/last-deploy`                         |
-| nginx                       | `/etc/nginx/sites-available/recordloom`               |
+| nginx                       | `/etc/nginx/sites-available/recordloom`, `conf.d/recordloom-limits.conf`, `snippets/recordloom-headers.conf` |
 | Zertifikat                  | `/etc/ssl/recordloom/`                                |
 | PHP-Einstellungen           | `/etc/php/<Version>/fpm/conf.d/99-recordloom.ini`     |
 | fail2ban (nur Raspberry Pi) | `/etc/fail2ban/jail.d/recordloom.local`               |

@@ -313,7 +313,12 @@ EOF
 # Generiert von deployLaravel/installer.sh
 add_header X-Frame-Options "SAMEORIGIN" always;
 add_header X-Content-Type-Options "nosniff" always;
-add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Referrer-Policy "same-origin" always;
+EOF
+    # Anfragebremse für Anmeldung und Passwort-Zurücksetzen (je Client-Adresse).
+    cat >/etc/nginx/conf.d/recordloom-limits.conf <<'EOF'
+# Generiert von deployLaravel/installer.sh
+limit_req_zone $binary_remote_addr zone=recordloom_auth:1m rate=30r/m;
 EOF
     cat >/etc/nginx/sites-available/recordloom <<EOF
 # Generiert von deployLaravel/installer.sh
@@ -344,13 +349,38 @@ server {
 
     index index.php;
     charset utf-8;
-    client_max_body_size 20M;
+    client_max_body_size 1m;
 
     gzip on;
     gzip_types text/css application/javascript application/json image/svg+xml;
 
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+
+    # Gebremst, bevor PHP startet. Auch mit Schrägstrich am Ende.
+    location ~ ^/login/*\$ {
+        limit_req zone=recordloom_auth burst=20 nodelay;
+        limit_req_status 429;
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    location ~ ^/forgot-password/*\$ {
+        limit_req zone=recordloom_auth burst=20 nodelay;
+        limit_req_status 429;
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    location ~ ^/reset-password(/|\$) {
+        limit_req zone=recordloom_auth burst=20 nodelay;
+        limit_req_status 429;
+        try_files \$uri /index.php?\$query_string;
+    }
+
+    # Größere Anfragen nur dort, wo Cover und CSV-Dateien hochgeladen werden.
+    location ~ ^/records(/[0-9]+|/import)?/*\$ {
+        client_max_body_size 20M;
+        try_files \$uri /index.php?\$query_string;
     }
 
     location /build/ {
@@ -365,12 +395,23 @@ server {
 
     error_page 404 /index.php;
 
+    # Nur intern (über try_files) erreichbar. Das Größenlimit hat die Location
+    # davor schon geprüft, hier gilt deshalb das höchste.
     location ~ ^/index\.php(/|\$) {
+        internal;
+        client_max_body_size 20M;
         fastcgi_pass unix:/run/php/php${PHP_VERSION}-fpm.sock;
         fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
         include fastcgi_params;
+        # Die App sieht die Adresse der Verbindung, auch wenn nginx hinter
+        # einem Reverse-Proxy per set_real_ip_from die Client-Adresse ermittelt.
+        fastcgi_param REMOTE_ADDR \$realip_remote_addr;
         fastcgi_param HTTP_PROXY "";
         fastcgi_hide_header X-Powered-By;
+        # Diese Header setzt nginx selbst (sonst stünden sie doppelt da).
+        fastcgi_hide_header X-Frame-Options;
+        fastcgi_hide_header X-Content-Type-Options;
+        fastcgi_hide_header Referrer-Policy;
         fastcgi_read_timeout 120s;
     }
 
