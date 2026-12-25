@@ -261,7 +261,8 @@ main() {
     if [ -d node_modules ] && [ "$(as_app cat node_modules/.recordloom-lock 2>/dev/null || true)" = "$lock_sig" ]; then
         info "package-lock.json unverändert - npm ci übersprungen"
     else
-        as_app npm ci --no-audit --no-fund
+        # Ohne Install-Skripte der Pakete, der Build braucht sie nicht.
+        as_app npm ci --ignore-scripts --no-audit --no-fund
         printf '%s\n' "$lock_sig" | as_app tee node_modules/.recordloom-lock >/dev/null
     fi
     as_app npm run build
