@@ -36,7 +36,7 @@ Ein LXC-Container in Proxmox (*Create CT*):
 | Netzwerk         | feste IP-Adresse oder DHCP-Reservierung, damit die Adresse der App gleich bleibt |
 
 Internetzugang ist während der Installation nötig. recordLoom braucht
-PHP ≥ 8.4 (in Debian 13 enthalten) und Node.js ≥ 24 (kommt von NodeSource).
+PHP ≥ 8.4 (in Debian 13 enthalten) und Node.js ≥ 24.24.0 (kommt von NodeSource).
 
 ## Installation
 
@@ -60,9 +60,8 @@ Passphrase haben, weil das Deploy-Skript ohne Rückfragen läuft. Die
 ausführliche Anleitung mit Test und häufigen Fehlern steht unter
 [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 
-Gibt es auf dem System schon einen passenden Schlüssel (z.B.
-`/root/.ssh/id_ed25519`, der bei GitHub hinterlegt ist), kann dieser Schritt
-entfallen, siehe [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
+Ein anderer Schlüssel wird nur verwendet, wenn `APP_SSH_KEY` ihn nennt, siehe
+[SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 
 **2. Installer starten:**
 
@@ -70,7 +69,7 @@ entfallen, siehe [SSH-Schlüssel](#ssh-schlüssel-für-das-private-repository).
 curl -fsSL https://raw.githubusercontent.com/leshaze/deployLaravel/main/installer.sh | bash
 ```
 
-Findet der Installer keinen Schlüssel, erzeugt er selbst
+Fehlt der Deploy-Key (und ist `APP_SSH_KEY` leer), erzeugt der Installer selbst
 `/etc/recordloom/deploy_key`, zeigt den öffentlichen Schlüssel an und hält
 vor dem Deployment an. Nach dem Eintragen bei GitHub die Installation mit
 `recordloom-deploy` abschließen.
@@ -118,7 +117,7 @@ MAIL_ENCRYPTION=tls
 MAIL_FROM_ADDRESS=du@example.com
 ```
 
-und testen:
+und testen (bearbeitet wird die Datei mit `sudo -u www-data nano .env`):
 
 ```bash
 cd /var/www/recordLoom
@@ -140,12 +139,13 @@ auch `sudo` ein; als root kann es vor den Befehlen entfallen.
 1. System aktualisieren (`apt full-upgrade`), Zeitzone setzen
 2. PHP ≥ 8.4 mit allen Erweiterungen für Laravel, dompdf und die
    Cover-Vorschaubilder (gd) installieren, Upload-Limit 16 MB
-3. Composer (Prüfsumme wird online abgeglichen), Node.js ≥ 24, cron und sudo installieren
+3. Composer (Prüfsumme wird online abgeglichen), Node.js ≥ 24.24.0, cron und sudo installieren
 4. nginx mit HTTPS (selbst signiertes Zertifikat, 10 Jahre gültig) und
    Umleitung von HTTP auf HTTPS einrichten; alte, von Hand angelegte
    nginx-Seiten für die App werden deaktiviert. IPv6 wird nur verwendet,
    wenn der Container es hat.
-5. `/etc/recordloom/recordloom.conf` schreiben, `recordloom-deploy`
+5. Automatische Sicherheitsupdates einrichten
+6. `/etc/recordloom/recordloom.conf` schreiben, `recordloom-deploy`
    installieren und die App deployen (ohne SSH-Schlüssel vorher einen
    Deploy-Key erzeugen, siehe oben)
 
@@ -160,6 +160,7 @@ Desktop-Hilfsprogramme oder Übersetzungen mitbringen.
 | PHP      | `php8.x-` `fpm cli common sqlite3 mbstring xml curl gd intl` (+ `opcache` bis PHP 8.4) |
 | Node.js  | `nodejs` (NodeSource, mit npm); dafür einmalig `gpg` |
 | Web      | `nginx` |
+| Updates  | `unattended-upgrades` (abschaltbar) |
 | Optional | `avahi-daemon` (mDNS), `ufw`, `fail2ban python3-systemd nftables`, `iw` (nur mit WLAN) |
 
 Kleine X11-Bibliotheken (`libx11-6`, `libxpm4`) kommen trotzdem mit: Sie
@@ -193,10 +194,11 @@ Diese Werte gelten nur für den Installer und werden als Umgebungsvariable über
 | `APP_URL`                | `https://<hostname>.local` | Adresse der App; wird in `recordloom.conf` gespeichert (ohne laufendes mDNS die IP) |
 | `PHP_VERSION`            | *(automatisch)*         | PHP-Version erzwingen, z.B. `8.5` (mindestens 8.4)            |
 | `NODE_MAJOR`             | `24`                    | NodeSource-Version, falls Node.js nachinstalliert werden muss |
-| `NODE_MIN`               | `24`                    | Mindestversion von Node.js                                    |
+| `NODE_MIN`               | `24.24.0`               | Mindestversion von Node.js                                    |
 | `ENABLE_FIREWALL`        | Container `0`, sonst `1` | ufw einrichten                                               |
 | `ENABLE_FAIL2BAN`        | Container `0`, sonst `1` | fail2ban einrichten                                          |
 | `ENABLE_MDNS`            | `1`                     | avahi für `https://<hostname>.local`                          |
+| `ENABLE_AUTO_UPDATES`    | `1`                     | Sicherheitsupdates automatisch einspielen, siehe [Automatische Sicherheitsupdates](#automatische-sicherheitsupdates); wird in `recordloom.conf` gespeichert |
 | `LOCK_ROOT`              | `auto`                  | root-Passwort sperren und Root-Login per SSH verbieten; `auto` = nur, wenn ein anderer Benutzer sudo-Rechte hat |
 | `APP_HOSTNAME`           | *(unverändert)*         | Neuer Hostname (nur Raspberry Pi; im Container in Proxmox setzen) |
 | `SWAP_SIZE_MB`           | `1024`                  | Swap-Größe (nur Raspberry Pi mit `dphys-swapfile`)            |
@@ -240,7 +242,7 @@ sudo recordloom-deploy
 | ---------------- | ------------------------------------------- | ----------------------------------------------------------- |
 | `APP_BRANCH`     | `main`                                      | Branch von recordLoom, der deployt wird                     |
 | `APP_REPO`       | `git@github.com:leshaze/recordLoom.git`     | Git-Repository der App (SSH)                                |
-| `APP_SSH_KEY`    | *(automatisch)*                             | Privater SSH-Schlüssel für das Repository, siehe unten      |
+| `APP_SSH_KEY`    | *(leer: `/etc/recordloom/deploy_key`)*      | Privater SSH-Schlüssel für das Repository, siehe unten      |
 | `APP_DIR`        | `/var/www/recordLoom`                       | Installationsverzeichnis                                    |
 | `APP_URL`        | *(vom Installer)*                           | Adresse der App (für die `.env` einer Neuinstallation)      |
 | `APP_NAME`       | `recordLoom`                                | Name der App (für die `.env` einer Neuinstallation)         |
@@ -359,29 +361,25 @@ Ein gelöschter Deploy-Key funktioniert sofort nicht mehr – sinnvoll, wenn ein
 Server ausgemustert wird oder der Schlüssel in falsche Hände geraten sein
 könnte.
 
-#### Wo das Skript den Schlüssel sucht
+#### Welchen Schlüssel das Skript verwendet
 
 Git läuft als `www-data`, der Schlüssel von root ist für diesen Benutzer
-nicht lesbar. `recordloom-deploy` kopiert ihn deshalb für die Dauer des
-Deployments nach `/run/recordloom-ssh.*` (mit eigener SSH-Konfiguration und
-dem Host-Schlüssel von GitHub) und löscht die Kopie am Ende wieder. Außerhalb
-eines Deployments kann die Web-App den Schlüssel also nicht lesen. Der
-Schlüssel wird in dieser Reihenfolge gesucht:
+nicht lesbar. `recordloom-deploy` kopiert ihn deshalb nach
+`/run/recordloom-ssh.*` (mit eigener SSH-Konfiguration und dem Host-Schlüssel
+von GitHub) und löscht die Kopie direkt nach `git clone` bzw. `git fetch`,
+also bevor Composer und npm starten. Verwendet wird:
 
 1. `APP_SSH_KEY` aus `recordloom.conf`, falls gesetzt
-2. `/etc/recordloom/deploy_key`
-3. `/root/.ssh/id_ed25519`, `/root/.ssh/id_rsa`
-4. bei Aufruf mit `sudo`: `~/.ssh/id_ed25519` bzw. `~/.ssh/id_rsa` des
-   aufrufenden Benutzers
+2. sonst `/etc/recordloom/deploy_key`
 
-Welchem Benutzer der Schlüssel gehört, ist egal: Das Skript läuft als root
-und kann ihn überall lesen. Liegt er woanders oder wird `recordloom-deploy`
-direkt als root bzw. per Cron gestartet, den Pfad in `recordloom.conf`
-eintragen:
+Schlüssel aus `~/.ssh` werden nicht automatisch gesucht. Zeigt `APP_SSH_KEY`
+in ein `.ssh`-Verzeichnis, warnt das Skript: Persönliche Schlüssel haben meist
+Schreibzugriff auf alle eigenen Repositories.
 
-```bash
-APP_SSH_KEY="/home/pi/.ssh/id_ed25519"
-```
+**Umstellung einer bestehenden Installation**, die bisher ohne `APP_SSH_KEY`
+einen persönlichen Schlüssel verwendet hat: `recordloom-deploy` bricht vor dem
+Wartungsmodus mit einer Meldung ab. Einen Deploy-Key wie oben (Schritte 1 bis
+3) anlegen und eintragen, danach `recordloom-deploy` erneut ausführen.
 
 Ältere Installationen mit der früheren HTTPS-Adresse
 stellt `recordloom-deploy` automatisch auf SSH um.
@@ -395,6 +393,13 @@ Bei einer Neuinstallation erzeugt `recordloom-deploy` sie aus
 (tägliche Logdateien, 14 Tage) und `SESSION_SECURE_COOKIE=true`. Bei
 späteren Läufen ergänzt es nur fehlende Werte, eigene Änderungen bleiben
 erhalten.
+
+`TRUSTED_HOSTS` nennt durch Komma getrennt die Namen und Adressen, unter
+denen die App aufgerufen wird. Fehlt der Wert, trägt `recordloom-deploy` den
+Host aus `APP_URL`, `<hostname>`, `<hostname>.local` und alle IPv4-Adressen
+des Servers ein. Einen vorhandenen Wert ändert es nicht, warnt aber, wenn eine
+aktuelle Adresse fehlt (z.B. nach einem Wechsel der IP-Adresse oder des
+Hostnamens).
 
 Mail-Server und Empfänger des Mail-Backups kann das Skript nicht kennen:
 `BACKUP_MAIL_TO` bleibt leer und `MAIL_MAILER=log` aus `.env.example`. Beides
@@ -441,7 +446,25 @@ damit Links, Weiterleitungen und sichere Cookies stimmen:
 ```
 TRUSTED_PROXIES=192.168.1.5        # IP-Adresse des Proxys, mehrere durch Komma getrennt
 APP_URL=https://platten.example.org
+TRUSTED_HOSTS=platten.example.org,recordloom,recordloom.local,192.0.2.10
 ```
+
+nginx bremst Anfragen an `/login`, `/forgot-password` und `/reset-password`
+je Client-Adresse (30 pro Minute, kurzzeitig bis 20 zusätzlich, danach Antwort
+429). Hinter einem Proxy teilen sich sonst alle dessen Adresse. Deshalb den
+Proxy in einer eigenen Datei eintragen, z.B.
+`/etc/nginx/conf.d/recordloom-realip.conf` (der Installer überschreibt sie
+nicht):
+
+```nginx
+set_real_ip_from 192.0.2.5;           # Adresse des Proxys
+real_ip_header X-Forwarded-For;
+```
+
+Danach `sudo nginx -t && sudo systemctl reload nginx`.
+
+In `TRUSTED_HOSTS` muss jeder Name stehen, den der Proxy an den Container
+weiterreicht. Ein vorhandener Wert wird nicht automatisch ergänzt.
 
 Leer (Standard) vertraut recordLoom keinem Proxy. `*` nur verwenden, wenn
 der Container ausschließlich über den Proxy erreichbar ist.
@@ -476,24 +499,56 @@ Deploy-Skript, PHP- und Node.js-Version), endet es nach wenigen Sekunden mit
    am Code werden vorher als Patch nach `/var/backups/recordloom/`
    gesichert und dann verworfen; `.env`, Datenbank und Cover bleiben erhalten,
 4. führt es `composer install --no-dev` und `npm run build` aus; `npm ci`
-   läuft nur, wenn sich `package-lock.json` oder Node.js geändert hat,
-5. sichert es die SQLite-Datenbank nach `/var/backups/recordloom/`,
+   läuft nur, wenn sich `package-lock.json` oder Node.js geändert hat, und
+   ohne die Install-Skripte der Pakete (`--ignore-scripts`),
+5. sichert es die SQLite-Datenbank nach `/var/backups/recordloom/` und prüft
+   die Sicherung (`PRAGMA integrity_check`); ist sie fehlerhaft, bricht es vor
+   der Migration ab,
 6. führt es `php artisan migrate --force` aus,
 7. baut es die Laravel-Caches neu (`php artisan optimize`), schreibt den
    Cronjob für den Scheduler und lädt PHP-FPM neu,
 8. beendet es den Wartungsmodus (auch wenn ein Schritt fehlschlägt) und
    prüft `https://localhost/up`.
 
-Alle Befehle an der App laufen als `www-data`, dem Besitzer der App-Dateien.
+Alle Befehle an der App laufen als `www-data`, dem Besitzer der App-Dateien,
+und in einer eigenen Sitzung ohne Terminal (`setsid`). Strg+C wirkt deshalb
+erst, wenn der laufende Schritt fertig ist.
 Die Ausgabe jedes Laufs wird an `/var/log/recordloom-deploy.log` angehängt.
 Es läuft immer nur ein Deployment gleichzeitig.
 
 `recordloom-deploy` ist eine Kopie von `deploy.sh`. Neue Versionen des
-Skripts kommen auf das System, wenn der Installer erneut läuft, oder direkt mit:
+Skripts kommen auf das System, wenn der Installer erneut läuft, oder direkt
+mit den folgenden Befehlen. Installiert wird nur ein vollständig geladenes
+Skript:
 
 ```bash
-sudo curl -fsSLo /usr/local/sbin/recordloom-deploy https://raw.githubusercontent.com/leshaze/deployLaravel/main/deploy.sh
+tmp="$(mktemp -d)"
+curl -fsSLo "$tmp/deploy.sh" https://raw.githubusercontent.com/leshaze/deployLaravel/main/deploy.sh &&
+    bash -n "$tmp/deploy.sh" &&
+    [ "$(tail -n 1 "$tmp/deploy.sh")" = 'main "$@"' ] &&
+    sudo install -m 755 "$tmp/deploy.sh" /usr/local/sbin/recordloom-deploy
+rm -rf "$tmp"
 ```
+
+### Automatische Sicherheitsupdates
+
+Der Installer richtet `unattended-upgrades` ein, auch im Container. Täglich
+werden Updates aus Debian-Security eingespielt, außerdem aus NodeSource und
+Sury, falls diese Quellen eingerichtet sind. Ein Neustart passiert nie
+automatisch; steht einer aus, weisen Installer und `recordloom-deploy` darauf
+hin.
+
+Composer ist kein apt-Paket und wird nur aktualisiert, wenn der Installer
+erneut läuft. `recordloom-deploy` warnt bei jedem Lauf, wenn PHP (8.4.29 bzw.
+8.5.14), Node.js (24.24.0) oder Composer (2.10.3) älter als die
+Mindestversion sind.
+
+```bash
+sudo unattended-upgrade --dry-run --debug      # was würde eingespielt?
+cat /var/log/unattended-upgrades/unattended-upgrades.log
+```
+
+Abschalten: Installer mit `ENABLE_AUTO_UPDATES=0` ausführen.
 
 ## Scheduler (Mail-Backup, Discogs-Preise)
 
@@ -570,7 +625,7 @@ journalctl -u cron --since "5 min ago" | grep schedule:run   # jede Minute ein A
 cd /var/www/recordLoom
 sudo -u www-data php artisan schedule:list          # geplante Aufgaben
 sudo -u www-data php artisan schedule:run           # einmal von Hand anstoßen
-sudo cat storage/app/private/schedule/last-runs.json   # letzte Läufe
+sudo -u www-data cat storage/app/private/schedule/last-runs.json   # letzte Läufe
 ```
 
 `schedule:list` zeigt nur die Aufgaben, die aktiviert sind:
@@ -602,33 +657,43 @@ Cover und `.env` vom Pi herüber. Der Pi muss dafür nicht auf dem neuesten
 Stand sein: Die Migrationen laufen anschließend im Container.
 
 **1. Auf dem Pi** die App anhalten (damit sich nichts mehr ändert) und die
-Daten einpacken:
+Daten in ein Verzeichnis packen, das nur der eigene Benutzer lesen kann:
 
 ```bash
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-sudo sqlite3 database/database.sqlite ".backup '/tmp/recordloom.sqlite'"
-sudo tar -czf /tmp/recordloom-files.tgz .env storage/app/private
-sudo chown "$USER" /tmp/recordloom.sqlite /tmp/recordloom-files.tgz
-sudo chmod 600 /tmp/recordloom.sqlite /tmp/recordloom-files.tgz
+
+umask 077
+tmp="$(mktemp -d)"
+copy="$(sudo -u www-data mktemp -d)"
+sudo -u www-data sqlite3 database/database.sqlite ".backup '$copy/recordloom.sqlite'"
+sudo -u www-data cat "$copy/recordloom.sqlite" >"$tmp/recordloom.sqlite"
+sudo -u www-data rm -rf "$copy"
+sudo tar -czf - .env storage/app/private >"$tmp/recordloom-files.tgz"
+umask 022
+echo "$tmp"      # diesen Pfad unten einsetzen
 ```
 
 **2. Im Container** (als root) die Dateien vom Pi holen und einspielen
-(`pi@192.168.1.20` durch Benutzer und Adresse des Pi ersetzen):
+(`pi@192.0.2.20` durch Benutzer und Adresse des Pi ersetzen, `/tmp/tmp.XXXX`
+durch den oben ausgegebenen Pfad):
 
 ```bash
-scp pi@192.168.1.20:/tmp/recordloom.sqlite pi@192.168.1.20:/tmp/recordloom-files.tgz /root/
-mkdir -p /root/vom-pi && tar -xzf /root/recordloom-files.tgz -C /root/vom-pi
+tmp="$(mktemp -d)"
+(umask 077; scp 'pi@192.0.2.20:/tmp/tmp.XXXX/*' "$tmp/")
 
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-cp /root/recordloom.sqlite database/database.sqlite
-cp -a /root/vom-pi/storage/app/private/. storage/app/private/
-cp /root/vom-pi/.env .env
-chown -R www-data:www-data database storage .env
-nano .env        # APP_URL prüfen (wie in /etc/recordloom/recordloom.conf)
+sudo -u www-data rm -f database/database.sqlite database/database.sqlite-wal database/database.sqlite-shm
+sudo cat "$tmp/recordloom.sqlite" | sudo -u www-data tee database/database.sqlite >/dev/null
+sudo cat "$tmp/recordloom-files.tgz" | sudo -u www-data tar -xzf - -C /var/www/recordLoom
+sudo -u www-data nano .env     # APP_URL und TRUSTED_HOSTS prüfen
 recordloom-deploy --force
 ```
+
+Läuft alles, die Kopien auf **beiden** Geräten löschen (`rm -rf "$tmp"`, auf
+dem Pi mit dem oben ausgegebenen Pfad). Sie enthalten `APP_KEY`, Zugangsdaten
+und die Datenbank.
 
 Die alte `.env` bringt `APP_KEY` sowie die Mail-, Backup- und
 Discogs-Einstellungen mit. `recordloom-deploy` ergänzt fehlende Werte,
@@ -661,13 +726,22 @@ wird:
   root, führt aber alles, was Dateien der App anfasst (Git, Composer, npm,
   `artisan`, `.env`, Rechte, Datenbank-Sicherung), als `www-data` aus. Ein
   untergeschobener Symlink kann so keine Systemdatei treffen.
-- **Der SSH-Schlüssel liegt nur während des Deployments** für `www-data`
-  lesbar vor. Trotzdem am besten einen Deploy-Key verwenden (nur dieses
-  Repository, nur lesen) und nicht den persönlichen GitHub-Schlüssel.
+- **Der SSH-Schlüssel liegt nur beim Holen des Codes** für `www-data`
+  lesbar vor. Verwendet wird ein Deploy-Key (nur dieses Repository, nur
+  lesen), nicht der persönliche GitHub-Schlüssel.
 - **Datenbank, Uploads, Logs und `.env`** sind für andere Benutzer des
   Systems nicht lesbar; Sicherungen liegen in einem Verzeichnis nur für root.
 - **nginx** liefert nur `public/` aus, führt ausschließlich `index.php` aus,
-  sperrt versteckte Dateien und setzt Sicherheits-Header auf allen Antworten.
+  sperrt versteckte Dateien, setzt Sicherheits-Header auf allen Antworten und
+  bremst die Anmeldeseiten.
+- **Anfragen sind auf 1 MB begrenzt**, nur beim Hochladen von Covern und
+  CSV-Dateien auf 20 MB.
+- **PHP-FPM ist eingeschränkt:** Die Web-App kann keine Programme starten
+  (`disable_functions`), und systemd schränkt den Dienst ein
+  (`NoNewPrivileges`, `PrivateTmp`, `ProtectHome`, `ProtectSystem`). Startet
+  er damit nicht (in LXC möglich), entfernt der Installer die
+  systemd-Einschränkungen wieder und warnt. Mit `MAIL_MAILER=sendmail` kann
+  die Web-App deshalb keine Mails verschicken, `smtp` verwenden.
 - **Einstellungen werden geprüft**, bevor sie in Befehle, Cron- oder
   nginx-Konfiguration gelangen.
 
@@ -687,10 +761,13 @@ Repository (`curl … | bash`) über HTTPS.
 | Installer bricht ab                       | Meldung im Terminal bzw. in `/var/log/recordloom-install.log`; der Installer kann einfach erneut gestartet werden |
 | Deploy bricht ab                          | Die Ausgabe steht auch in `/var/log/recordloom-deploy.log`. Der Wartungsmodus wird trotzdem beendet. Fehler beheben und `sudo recordloom-deploy` erneut ausführen, bis es durchläuft – vorher können Code und Datenbank auf unterschiedlichem Stand sein |
 | „Das Mail-Backup ist fehlgeschlagen“     | Es wurde nichts geändert. `BACKUP_MAIL_TO` und `MAIL_*` in der `.env` prüfen, testen mit `cd /var/www/recordLoom && sudo -u www-data php artisan backup:mail --force`; notfalls `sudo recordloom-deploy --no-mail-backup` |
+| Warnung „… startet mit den systemd-Einschränkungen nicht“ | Die App läuft ohne sie. In Proxmox **Nesting** aktivieren und den Installer erneut ausführen |
+| „429 Too Many Requests“ bei der Anmeldung | Kurz warten. Hinter einem Reverse-Proxy `set_real_ip_from` eintragen, siehe [Hinter einem Reverse-Proxy](#hinter-einem-reverse-proxy) |
+| „400 Bad Request“                         | Der aufgerufene Name bzw. die IP-Adresse fehlt in `TRUSTED_HOSTS` in der `.env`: ergänzen, dann `sudo recordloom-deploy` |
 | Fehlerseite / HTTP 500                    | `sudo tail -n 50 /var/www/recordLoom/storage/logs/laravel-$(date +%F).log` |
 | `.env` geändert, aber keine Wirkung       | `sudo recordloom-deploy` (erkennt die Änderung) oder schneller `cd /var/www/recordLoom && sudo -u www-data php artisan optimize` |
 | „Bereits aktuell“, es soll aber neu gebaut werden | `sudo recordloom-deploy --force`               |
-| Warnung „Node.js … ist älter als 24“      | Installer erneut ausführen                                     |
+| Warnung „PHP / Node.js / Composer … ist älter als …“ | Installer erneut ausführen                          |
 | Im Container starten Dienste nicht (z.B. nginx, php-fpm, cron) | In Proxmox unter *Container → Options → Features* **Nesting** aktivieren und den Container neu starten |
 | App im Netz nicht erreichbar              | Proxmox-Firewall des Containers bzw. Datacenters: TCP 80 und 443 erlauben |
 | Links in Mails zeigen auf die falsche Adresse | `APP_URL` in der `.env` korrigieren, danach `php artisan optimize` |
@@ -705,10 +782,13 @@ Das Deploy-Skript sichert die Datenbank vor jeder Migration nach
 ```bash
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-sudo cp /var/backups/recordloom/database-<Datum>-<Zeit>.sqlite database/database.sqlite
-sudo chown www-data:www-data database/database.sqlite
+sudo -u www-data rm -f database/database.sqlite database/database.sqlite-wal database/database.sqlite-shm
+sudo cat /var/backups/recordloom/database-<Datum>-<Zeit>.sqlite | sudo -u www-data tee database/database.sqlite >/dev/null
 sudo -u www-data php artisan up
 ```
+
+Die Dateien `-wal` und `-shm` gehören zum alten Stand und müssen mit
+gelöscht werden.
 
 Stammt die Sicherung von vor einem Update, danach
 `sudo recordloom-deploy --force` ausführen, damit die Migrationen des aktuellen Codes erneut auf die
@@ -728,13 +808,21 @@ Aus einem Klon (`git clone -b <branch> https://github.com/leshaze/deployLaravel.
 und `sudo ./deployLaravel/installer.sh`) wird automatisch das `deploy.sh`
 daneben verwendet.
 
+### Prüfungen in GitHub Actions
+
+Bei jedem Push und Pull-Request laufen `bash -n`, `shellcheck` und
+[gitleaks](https://github.com/gitleaks/gitleaks) über die ganze Historie
+(`.github/workflows/ci.yml`). Dependabot schlägt wöchentlich neue Versionen der
+Actions vor. Die gitleaks-Version samt Prüfsumme steht in der Workflow-Datei und
+wird von Hand erhöht.
+
 ## Dateien und Pfade
 
 | Was                         | Pfad                                                  |
 | --------------------------- | ----------------------------------------------------- |
 | Einstellungen des Deploys   | `/etc/recordloom/recordloom.conf`                     |
 | Deploy-Key (privat / öffentlich) | `/etc/recordloom/deploy_key`, `/etc/recordloom/deploy_key.pub` |
-| SSH-Kopie während des Deployments | `/run/recordloom-ssh.*` (wird danach gelöscht)   |
+| SSH-Kopie beim Holen des Codes | `/run/recordloom-ssh.*` (wird danach gelöscht)      |
 | Deploy-Skript               | `/usr/local/sbin/recordloom-deploy`                   |
 | App                         | `/var/www/recordLoom`                                 |
 | Konfiguration der App       | `/var/www/recordLoom/.env`                            |
@@ -743,12 +831,14 @@ daneben verwendet.
 | Laravel-Logs                | `/var/www/recordLoom/storage/logs/`                   |
 | Datenbank-Sicherungen, Patches | `/var/backups/recordloom/`                         |
 | Scheduler-Cronjob           | `/etc/cron.d/recordloom`                              |
+| Automatische Updates        | `/etc/apt/apt.conf.d/52recordloom-unattended`, `20auto-upgrades` |
 | Installer-Protokoll         | `/var/log/recordloom-install.log`                     |
 | Deploy-Protokoll            | `/var/log/recordloom-deploy.log`                      |
 | Zuletzt deployter Stand     | `/etc/recordloom/last-deploy`                         |
-| nginx                       | `/etc/nginx/sites-available/recordloom`               |
+| nginx                       | `/etc/nginx/sites-available/recordloom`, `conf.d/recordloom-limits.conf`, `snippets/recordloom-headers.conf` |
 | Zertifikat                  | `/etc/ssl/recordloom/`                                |
 | PHP-Einstellungen           | `/etc/php/<Version>/fpm/conf.d/99-recordloom.ini`     |
+| Einschränkungen für PHP-FPM | `/etc/systemd/system/php<Version>-fpm.service.d/recordloom.conf` |
 | fail2ban (nur Raspberry Pi) | `/etc/fail2ban/jail.d/recordloom.local`               |
 | SSH (kein Root-Login, nur wenn root gesperrt) | `/etc/ssh/sshd_config.d/10-recordloom.conf` |
 | Caches von Composer und npm | `/var/lib/recordloom/`                                |

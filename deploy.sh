@@ -54,14 +54,14 @@ main() {
     APP_NAME="${APP_NAME:-recordLoom}"
     # recordLoom ist privat: Zugriff per SSH mit Deploy-Key (siehe README).
     APP_REPO="${APP_REPO:-git@github.com:leshaze/recordLoom.git}"
-    # Privater SSH-Schlüssel ohne Passphrase (leer = automatisch suchen)
+    # Privater SSH-Schlüssel ohne Passphrase (leer = /etc/recordloom/deploy_key)
     APP_SSH_KEY="${APP_SSH_KEY:-}"
     APP_BRANCH="${APP_BRANCH:-main}"
     APP_DIR="${APP_DIR:-/var/www/recordLoom}"
     APP_URL="${APP_URL:-}"
     APP_TIMEZONE="${APP_TIMEZONE:-Europe/Berlin}"
     PHP_VERSION="${PHP_VERSION:-}"
-    NODE_MIN="${NODE_MIN:-24}"
+    NODE_MIN="${NODE_MIN:-24.24.0}"
     SEED_DEMO_DATA="${SEED_DEMO_DATA:-0}"
     KEEP_BACKUPS="${KEEP_BACKUPS:-14}"
     # 1 = vor jedem Update die Datenbank per Mail verschicken (backup:mail von
@@ -71,6 +71,10 @@ main() {
     APP_HOME=/var/lib/recordloom
     BACKUP_DIR=/var/backups/recordloom
     validate_settings
+    # Ältere recordloom.conf nennen noch eine niedrigere Mindestversion.
+    if dpkg --compare-versions "$NODE_MIN" lt 24.24.0; then
+        NODE_MIN=24.24.0
+    fi
     APP_GROUP="$(id -gn "$APP_USER")"
 
     # Nur ein Deployment gleichzeitig.
@@ -87,17 +91,14 @@ main() {
 
     PHP_BIN="php${PHP_VERSION}"
     command -v "$PHP_BIN" >/dev/null || PHP_BIN=php
-    for tool in git composer npm node sqlite3 runuser ssh "$PHP_BIN"; do
+    for tool in git composer npm node sqlite3 runuser setsid ssh "$PHP_BIN"; do
         command -v "$tool" >/dev/null || { error "$tool fehlt - bitte zuerst installer.sh ausführen"; exit 1; }
     done
     PHP_FPM_SERVICE="$("$PHP_BIN" -r 'echo "php".PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION."-fpm";')"
 
-    if ! dpkg --compare-versions "$(node -p 'process.versions.node')" ge "$NODE_MIN"; then
-        warn "Node.js $(node -v) ist älter als $NODE_MIN - bitte installer.sh erneut ausführen"
-    fi
-
     install -d -o "$APP_USER" -g "$APP_GROUP" -m 750 "$APP_HOME"
     install -d -o root -g root -m 700 "$BACKUP_DIR"
+    check_versions
 
     MAINTENANCE=0
     SSH_TMP=""
@@ -144,6 +145,7 @@ main() {
         step "Repository klonen"
         install -d -o "$APP_USER" -g "$APP_GROUP" -m 755 "$APP_DIR"
         as_app git clone --branch "$APP_BRANCH" "$APP_REPO" "$APP_DIR"
+        drop_git_ssh
         cd "$APP_DIR"
     else
         cd "$APP_DIR"
@@ -156,6 +158,7 @@ main() {
         step "Neuesten Stand holen"
         as_app git remote set-url origin "$APP_REPO"
         as_app git fetch --prune origin "+refs/heads/$APP_BRANCH:refs/remotes/origin/$APP_BRANCH"
+        drop_git_ssh
 
         # Nichts zu tun, wenn seit dem letzten erfolgreichen Lauf weder Code
         # noch Einstellungen, .env, PHP oder Node.js geändert wurden.
@@ -168,6 +171,7 @@ main() {
             # Der Cronjob wird auch ohne Update geprüft und bei Bedarf neu
             # geschrieben, damit der Scheduler nicht unbemerkt stillsteht.
             setup_cron
+            check_trusted_hosts
             step "Bereits aktuell - nichts zu tun (neu bauen mit: recordloom-deploy --force)"
             exit 0
         fi
@@ -235,6 +239,7 @@ main() {
     env_value BACKUP_INTERVAL_DAYS 1 "$new_env"
     env_value DISCOGS_NIGHTLY_PRICES false "$new_env"
     env_value DISCOGS_PRICE_INTERVAL_HOURS 24 "$new_env"
+    set_trusted_hosts "$new_env"
 
     if [ ! -f database/database.sqlite ]; then
         as_app touch database/database.sqlite
@@ -256,26 +261,31 @@ main() {
     if [ -d node_modules ] && [ "$(as_app cat node_modules/.recordloom-lock 2>/dev/null || true)" = "$lock_sig" ]; then
         info "package-lock.json unverändert - npm ci übersprungen"
     else
-        as_app npm ci --no-audit --no-fund
+        # Ohne Install-Skripte der Pakete, der Build braucht sie nicht.
+        as_app npm ci --ignore-scripts --no-audit --no-fund
         printf '%s\n' "$lock_sig" | as_app tee node_modules/.recordloom-lock >/dev/null
     fi
     as_app npm run build
 
     if [ -s database/database.sqlite ]; then
         step "Datenbank sichern"
-        # sqlite3 läuft als www-data (liest eine Datei, die www-data gehört);
-        # root übernimmt nur das Ergebnis in das geschützte Verzeichnis.
-        local backup tmp_backup
+        # sqlite3 läuft als www-data (liest eine Datei, die www-data gehört).
+        # Auch das Ergebnis wird als www-data gelesen; root schreibt es nur in
+        # das geschützte Verzeichnis und prüft es dort.
+        local backup tmp_backup check
         backup="$BACKUP_DIR/database-$(date +%Y%m%d-%H%M%S).sqlite"
         tmp_backup="$APP_HOME/backup-$$.sqlite"
         as_app rm -f "$tmp_backup"
         as_app sqlite3 database/database.sqlite ".backup '$tmp_backup'"
-        if [ -L "$tmp_backup" ] || [ ! -f "$tmp_backup" ]; then
-            error "Sicherung der Datenbank fehlgeschlagen"
+        (umask 077 && as_app cat "$tmp_backup" >"$backup")
+        as_app rm -f "$tmp_backup"
+        check="$(sqlite3 "$backup" 'PRAGMA integrity_check' 2>&1)" || true
+        if [ "$check" != ok ]; then
+            rm -f "$backup"
+            error "Die Sicherung der Datenbank ist fehlerhaft - es wurde nicht migriert:"
+            printf '%s\n' "$check" | head -n 5 | sed 's/^/      /' >&2
             exit 1
         fi
-        install -o root -g root -m 600 "$tmp_backup" "$backup"
-        as_app rm -f "$tmp_backup"
         info "Sicherung: $backup"
         prune_backups 'database-*.sqlite'
     fi
@@ -351,6 +361,32 @@ main() {
         # recordLoom hat keine Registrierung: Ohne Admin kommt niemand hinein.
         info "Ersten Admin anlegen (fragt nach dem Passwort):"
         info "  cd $APP_DIR && sudo -u $APP_USER $PHP_BIN artisan user:admin du@example.com --name=\"Dein Name\""
+    fi
+}
+
+# Warnt bei jedem Lauf, wenn PHP, Node.js oder Composer unter der
+# Mindestversion liegen oder ein Neustart aussteht. Bricht nicht ab.
+check_versions() {
+    local version min=""
+    version="$("$PHP_BIN" -r 'echo PHP_VERSION;')"
+    case "$version" in
+        8.4.*) min=8.4.29 ;;
+        8.5.*) min=8.5.14 ;;
+    esac
+    if [ -n "$min" ] && dpkg --compare-versions "$version" lt "$min"; then
+        warn "PHP $version ist älter als $min - bitte installer.sh erneut ausführen"
+    fi
+    version="$(node -p 'process.versions.node')"
+    if dpkg --compare-versions "$version" lt "$NODE_MIN"; then
+        warn "Node.js $version ist älter als $NODE_MIN - bitte installer.sh erneut ausführen"
+    fi
+    version="$(as_app composer --version --no-ansi 2>/dev/null |
+        sed -n 's/^Composer[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -n1 || true)"
+    if [ -n "$version" ] && dpkg --compare-versions "$version" lt 2.10.3; then
+        warn "Composer $version ist älter als 2.10.3 - bitte installer.sh erneut ausführen"
+    fi
+    if [ -f /var/run/reboot-required ]; then
+        warn "Nach einem Update steht ein Neustart aus - bitte bei Gelegenheit neu starten (reboot)"
     fi
 }
 
@@ -449,10 +485,9 @@ validate_settings() {
 }
 
 # SSH für Git einrichten, wenn das Repository per SSH angesprochen wird.
-# www-data kann den Schlüssel von root nicht lesen. Er wird deshalb nur für
-# die Dauer des Deployments nach /run kopiert (root gehörend, für www-data
-# lesbar) und danach wieder gelöscht: So bleibt bei einer Lücke in der
-# Web-App kein Schlüssel liegen, mit dem sich jemand bei GitHub anmelden kann.
+# www-data kann den Schlüssel von root nicht lesen. Er wird deshalb nach /run
+# kopiert (root gehörend, für www-data lesbar) und direkt nach dem Holen des
+# Codes wieder gelöscht (drop_git_ssh).
 setup_git_ssh() {
     # Frühere Versionen haben den Schlüssel dauerhaft hierhin kopiert.
     rm -rf "$APP_HOME/.ssh"
@@ -460,31 +495,33 @@ setup_git_ssh() {
         git@* | ssh://*) ;;
         *) return 0 ;;
     esac
-    SSH_KEY_SOURCE="$APP_SSH_KEY"
-    if [ -z "$SSH_KEY_SOURCE" ]; then
-        local candidate candidates=(/etc/recordloom/deploy_key /root/.ssh/id_ed25519 /root/.ssh/id_rsa)
-        # Bei Aufruf mit sudo auch den Schlüssel des aufrufenden Benutzers.
-        if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-            local sudo_home
-            sudo_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-            if [ -n "$sudo_home" ]; then
-                candidates+=("$sudo_home/.ssh/id_ed25519" "$sudo_home/.ssh/id_rsa")
-            fi
+    # Automatisch wird nur der Deploy-Key verwendet. Andere Schlüssel nur,
+    # wenn APP_SSH_KEY sie ausdrücklich nennt.
+    SSH_KEY_SOURCE="${APP_SSH_KEY:-/etc/recordloom/deploy_key}"
+    if [ ! -f "$SSH_KEY_SOURCE" ]; then
+        if [ -n "$APP_SSH_KEY" ]; then
+            error "Der in APP_SSH_KEY genannte Schlüssel fehlt: $APP_SSH_KEY"
+            error "Pfad in $CONF_FILE korrigieren oder die Zeile leeren (APP_SSH_KEY=\"\") und"
+            error "einen Deploy-Key anlegen:"
+        else
+            error "Kein Deploy-Key für $APP_REPO gefunden."
+            error "Schlüssel aus ~/.ssh (root oder sudo-Benutzer) werden nicht automatisch verwendet."
+            error "Deploy-Key anlegen:"
         fi
-        for candidate in "${candidates[@]}"; do
-            if [ -f "$candidate" ]; then
-                SSH_KEY_SOURCE="$candidate"
-                break
-            fi
-        done
-    fi
-    if [ -z "$SSH_KEY_SOURCE" ] || [ ! -f "$SSH_KEY_SOURCE" ]; then
-        error "Kein SSH-Schlüssel für $APP_REPO gefunden${APP_SSH_KEY:+ ($APP_SSH_KEY)}."
-        error "Vorhandenen Schlüssel eintragen:  APP_SSH_KEY=\"/home/<user>/.ssh/id_ed25519\" in $CONF_FILE"
-        error "oder neuen erzeugen:  ssh-keygen -t ed25519 -N '' -C recordloom-deploy -f /etc/recordloom/deploy_key"
-        error "und /etc/recordloom/deploy_key.pub bei GitHub als Deploy-Key des Repositorys hinterlegen."
+        error "  mkdir -p /etc/recordloom"
+        error "  ssh-keygen -t ed25519 -N '' -C recordloom-deploy -f /etc/recordloom/deploy_key"
+        error "  cat /etc/recordloom/deploy_key.pub"
+        error "Die ausgegebene Zeile bei GitHub eintragen: Repository → Settings → Deploy keys,"
+        error "ohne Schreibzugriff. Danach erneut: recordloom-deploy"
+        error "An der App wurde nichts geändert."
         exit 1
     fi
+    case "$SSH_KEY_SOURCE" in
+        */.ssh/*)
+            warn "APP_SSH_KEY zeigt auf einen Schlüssel in einem .ssh-Verzeichnis ($SSH_KEY_SOURCE)."
+            warn "Besser einen eigenen Deploy-Key mit reinem Lesezugriff verwenden (siehe README)."
+            ;;
+    esac
     if ! ssh-keygen -y -P "" -f "$SSH_KEY_SOURCE" >/dev/null 2>&1; then
         error "Der SSH-Schlüssel $SSH_KEY_SOURCE ist ungültig oder mit einer Passphrase geschützt."
         error "Das Deployment läuft ohne Rückfragen und braucht einen Schlüssel ohne Passphrase (siehe README)."
@@ -509,6 +546,16 @@ Host *
 EOF
     chmod 644 "$SSH_TMP/known_hosts" "$SSH_TMP/config"
     APP_GIT_SSH="ssh -F $SSH_TMP/config"
+}
+
+# Ab hier braucht Git kein Netz mehr, der Schlüssel wird deshalb sofort
+# entfernt. on_exit räumt zur Absicherung ebenfalls auf.
+drop_git_ssh() {
+    if [ -n "${SSH_TMP:-}" ]; then
+        rm -rf "$SSH_TMP"
+    fi
+    SSH_TMP=""
+    APP_GIT_SSH=""
 }
 
 # Kennung des Zustands, der zuletzt erfolgreich deployt wurde: Commit, dieses
@@ -583,6 +630,54 @@ mail_backup_problem() {
     fi
 }
 
+# Namen und IPv4-Adressen dieses Servers, unter denen die App aufgerufen wird:
+# Host aus APP_URL, Rechnername (auch mit .local) und alle Adressen.
+server_hosts() {
+    local url_host name ip
+    url_host="$(env_get APP_URL)"
+    url_host="${url_host#*://}"
+    url_host="${url_host%%[/:]*}"
+    name="$(hostname)"
+    {
+        echo "$url_host"
+        echo "$name"
+        echo "$name.local"
+        for ip in $(hostname -I 2>/dev/null); do
+            case "$ip" in *:*) ;; *) echo "$ip" ;; esac
+        done
+    } | awk '/^[A-Za-z0-9.-]+$/ && !seen[tolower($0)]++' | paste -sd, -
+}
+
+# set_trusted_hosts NEUE_ENV: TRUSTED_HOSTS ergänzen, wenn der Wert fehlt oder
+# leer ist. Ein vorhandener Wert bleibt, wird aber geprüft.
+set_trusted_hosts() {
+    local force="$1"
+    if [ -z "$(env_get TRUSTED_HOSTS)" ]; then
+        force=1
+    fi
+    env_value TRUSTED_HOSTS "$(server_hosts)" "$force"
+    check_trusted_hosts
+}
+
+# Warnen, wenn in TRUSTED_HOSTS ein Name oder eine Adresse des Servers fehlt
+# (z.B. nach einem Wechsel der IP-Adresse).
+check_trusted_hosts() {
+    local current wanted host missing=""
+    current="$(env_get TRUSTED_HOSTS | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    [ -n "$current" ] || return 0
+    wanted="$(server_hosts)"
+    for host in ${wanted//,/ }; do
+        case ",$current," in
+            *",${host,,},"*) ;;
+            *) missing="${missing:+$missing, }$host" ;;
+        esac
+    done
+    if [ -n "$missing" ]; then
+        warn "In TRUSTED_HOSTS ($APP_DIR/.env) fehlt: $missing"
+        warn "Soll die App darunter erreichbar sein, den Wert ergänzen und recordloom-deploy ausführen."
+    fi
+}
+
 # env_get KEY: Wert aus der .env (ohne Anführungszeichen), leer wenn er fehlt
 env_get() {
     as_app sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" .env 2>/dev/null | tail -n1
@@ -608,9 +703,10 @@ conf_set() {
 # sudo, das aber in minimalen Containern fehlt) und mit beschreibbarem HOME
 # für die Caches von Composer und npm. Ältere Stände von recordLoom enthalten
 # noch Puppeteer; dessen Chrome-Download wird nicht gebraucht und schlägt auf
-# ARM fehl.
+# ARM fehl. setsid: Die Befehle laufen in einer eigenen Sitzung ohne das
+# Terminal des Aufrufers.
 as_app() {
-    runuser -u "$APP_USER" -- env -i \
+    setsid --wait runuser -u "$APP_USER" -- env -i \
         PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         LANG=C.UTF-8 \
         HOME="$APP_HOME" \
