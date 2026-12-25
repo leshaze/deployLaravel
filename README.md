@@ -117,7 +117,7 @@ MAIL_ENCRYPTION=tls
 MAIL_FROM_ADDRESS=du@example.com
 ```
 
-und testen:
+und testen (bearbeitet wird die Datei mit `sudo -u www-data nano .env`):
 
 ```bash
 cd /var/www/recordLoom
@@ -515,10 +515,17 @@ Die Ausgabe jedes Laufs wird an `/var/log/recordloom-deploy.log` angehängt.
 Es läuft immer nur ein Deployment gleichzeitig.
 
 `recordloom-deploy` ist eine Kopie von `deploy.sh`. Neue Versionen des
-Skripts kommen auf das System, wenn der Installer erneut läuft, oder direkt mit:
+Skripts kommen auf das System, wenn der Installer erneut läuft, oder direkt
+mit den folgenden Befehlen. Installiert wird nur ein vollständig geladenes
+Skript:
 
 ```bash
-sudo curl -fsSLo /usr/local/sbin/recordloom-deploy https://raw.githubusercontent.com/leshaze/deployLaravel/main/deploy.sh
+tmp="$(mktemp -d)"
+curl -fsSLo "$tmp/deploy.sh" https://raw.githubusercontent.com/leshaze/deployLaravel/main/deploy.sh &&
+    bash -n "$tmp/deploy.sh" &&
+    [ "$(tail -n 1 "$tmp/deploy.sh")" = 'main "$@"' ] &&
+    sudo install -m 755 "$tmp/deploy.sh" /usr/local/sbin/recordloom-deploy
+rm -rf "$tmp"
 ```
 
 ### Automatische Sicherheitsupdates
@@ -616,7 +623,7 @@ journalctl -u cron --since "5 min ago" | grep schedule:run   # jede Minute ein A
 cd /var/www/recordLoom
 sudo -u www-data php artisan schedule:list          # geplante Aufgaben
 sudo -u www-data php artisan schedule:run           # einmal von Hand anstoßen
-sudo cat storage/app/private/schedule/last-runs.json   # letzte Läufe
+sudo -u www-data cat storage/app/private/schedule/last-runs.json   # letzte Läufe
 ```
 
 `schedule:list` zeigt nur die Aufgaben, die aktiviert sind:
@@ -648,33 +655,43 @@ Cover und `.env` vom Pi herüber. Der Pi muss dafür nicht auf dem neuesten
 Stand sein: Die Migrationen laufen anschließend im Container.
 
 **1. Auf dem Pi** die App anhalten (damit sich nichts mehr ändert) und die
-Daten einpacken:
+Daten in ein Verzeichnis packen, das nur der eigene Benutzer lesen kann:
 
 ```bash
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-sudo sqlite3 database/database.sqlite ".backup '/tmp/recordloom.sqlite'"
-sudo tar -czf /tmp/recordloom-files.tgz .env storage/app/private
-sudo chown "$USER" /tmp/recordloom.sqlite /tmp/recordloom-files.tgz
-sudo chmod 600 /tmp/recordloom.sqlite /tmp/recordloom-files.tgz
+
+umask 077
+tmp="$(mktemp -d)"
+copy="$(sudo -u www-data mktemp -d)"
+sudo -u www-data sqlite3 database/database.sqlite ".backup '$copy/recordloom.sqlite'"
+sudo -u www-data cat "$copy/recordloom.sqlite" >"$tmp/recordloom.sqlite"
+sudo -u www-data rm -rf "$copy"
+sudo tar -czf - .env storage/app/private >"$tmp/recordloom-files.tgz"
+umask 022
+echo "$tmp"      # diesen Pfad unten einsetzen
 ```
 
 **2. Im Container** (als root) die Dateien vom Pi holen und einspielen
-(`pi@192.168.1.20` durch Benutzer und Adresse des Pi ersetzen):
+(`pi@192.0.2.20` durch Benutzer und Adresse des Pi ersetzen, `/tmp/tmp.XXXX`
+durch den oben ausgegebenen Pfad):
 
 ```bash
-scp pi@192.168.1.20:/tmp/recordloom.sqlite pi@192.168.1.20:/tmp/recordloom-files.tgz /root/
-mkdir -p /root/vom-pi && tar -xzf /root/recordloom-files.tgz -C /root/vom-pi
+tmp="$(mktemp -d)"
+(umask 077; scp 'pi@192.0.2.20:/tmp/tmp.XXXX/*' "$tmp/")
 
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-cp /root/recordloom.sqlite database/database.sqlite
-cp -a /root/vom-pi/storage/app/private/. storage/app/private/
-cp /root/vom-pi/.env .env
-chown -R www-data:www-data database storage .env
-nano .env        # APP_URL prüfen (wie in /etc/recordloom/recordloom.conf)
+sudo -u www-data rm -f database/database.sqlite database/database.sqlite-wal database/database.sqlite-shm
+sudo cat "$tmp/recordloom.sqlite" | sudo -u www-data tee database/database.sqlite >/dev/null
+sudo cat "$tmp/recordloom-files.tgz" | sudo -u www-data tar -xzf - -C /var/www/recordLoom
+sudo -u www-data nano .env     # APP_URL und TRUSTED_HOSTS prüfen
 recordloom-deploy --force
 ```
+
+Läuft alles, die Kopien auf **beiden** Geräten löschen (`rm -rf "$tmp"`, auf
+dem Pi mit dem oben ausgegebenen Pfad). Sie enthalten `APP_KEY`, Zugangsdaten
+und die Datenbank.
 
 Die alte `.env` bringt `APP_KEY` sowie die Mail-, Backup- und
 Discogs-Einstellungen mit. `recordloom-deploy` ergänzt fehlende Werte,
@@ -763,10 +780,13 @@ Das Deploy-Skript sichert die Datenbank vor jeder Migration nach
 ```bash
 cd /var/www/recordLoom
 sudo -u www-data php artisan down
-sudo cp /var/backups/recordloom/database-<Datum>-<Zeit>.sqlite database/database.sqlite
-sudo chown www-data:www-data database/database.sqlite
+sudo -u www-data rm -f database/database.sqlite database/database.sqlite-wal database/database.sqlite-shm
+sudo cat /var/backups/recordloom/database-<Datum>-<Zeit>.sqlite | sudo -u www-data tee database/database.sqlite >/dev/null
 sudo -u www-data php artisan up
 ```
+
+Die Dateien `-wal` und `-shm` gehören zum alten Stand und müssen mit
+gelöscht werden.
 
 Stammt die Sicherung von vor einem Update, danach
 `sudo recordloom-deploy --force` ausführen, damit die Migrationen des aktuellen Codes erneut auf die
