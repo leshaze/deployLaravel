@@ -717,6 +717,12 @@ wird:
   bremst die Anmeldeseiten.
 - **Anfragen sind auf 1 MB begrenzt**, nur beim Hochladen von Covern und
   CSV-Dateien auf 20 MB.
+- **PHP-FPM ist eingeschränkt:** Die Web-App kann keine Programme starten
+  (`disable_functions`), und systemd schränkt den Dienst ein
+  (`NoNewPrivileges`, `PrivateTmp`, `ProtectHome`, `ProtectSystem`). Startet
+  er damit nicht (in LXC möglich), entfernt der Installer die
+  systemd-Einschränkungen wieder und warnt. Mit `MAIL_MAILER=sendmail` kann
+  die Web-App deshalb keine Mails verschicken, `smtp` verwenden.
 - **Einstellungen werden geprüft**, bevor sie in Befehle, Cron- oder
   nginx-Konfiguration gelangen.
 
@@ -736,6 +742,7 @@ Repository (`curl … | bash`) über HTTPS.
 | Installer bricht ab                       | Meldung im Terminal bzw. in `/var/log/recordloom-install.log`; der Installer kann einfach erneut gestartet werden |
 | Deploy bricht ab                          | Die Ausgabe steht auch in `/var/log/recordloom-deploy.log`. Der Wartungsmodus wird trotzdem beendet. Fehler beheben und `sudo recordloom-deploy` erneut ausführen, bis es durchläuft – vorher können Code und Datenbank auf unterschiedlichem Stand sein |
 | „Das Mail-Backup ist fehlgeschlagen“     | Es wurde nichts geändert. `BACKUP_MAIL_TO` und `MAIL_*` in der `.env` prüfen, testen mit `cd /var/www/recordLoom && sudo -u www-data php artisan backup:mail --force`; notfalls `sudo recordloom-deploy --no-mail-backup` |
+| Warnung „… startet mit den systemd-Einschränkungen nicht“ | Die App läuft ohne sie. In Proxmox **Nesting** aktivieren und den Installer erneut ausführen |
 | „429 Too Many Requests“ bei der Anmeldung | Kurz warten. Hinter einem Reverse-Proxy `set_real_ip_from` eintragen, siehe [Hinter einem Reverse-Proxy](#hinter-einem-reverse-proxy) |
 | „400 Bad Request“                         | Der aufgerufene Name bzw. die IP-Adresse fehlt in `TRUSTED_HOSTS` in der `.env`: ergänzen, dann `sudo recordloom-deploy` |
 | Fehlerseite / HTTP 500                    | `sudo tail -n 50 /var/www/recordLoom/storage/logs/laravel-$(date +%F).log` |
@@ -801,6 +808,7 @@ daneben verwendet.
 | nginx                       | `/etc/nginx/sites-available/recordloom`, `conf.d/recordloom-limits.conf`, `snippets/recordloom-headers.conf` |
 | Zertifikat                  | `/etc/ssl/recordloom/`                                |
 | PHP-Einstellungen           | `/etc/php/<Version>/fpm/conf.d/99-recordloom.ini`     |
+| Einschränkungen für PHP-FPM | `/etc/systemd/system/php<Version>-fpm.service.d/recordloom.conf` |
 | fail2ban (nur Raspberry Pi) | `/etc/fail2ban/jail.d/recordloom.local`               |
 | SSH (kein Root-Login, nur wenn root gesperrt) | `/etc/ssh/sshd_config.d/10-recordloom.conf` |
 | Caches von Composer und npm | `/var/lib/recordloom/`                                |

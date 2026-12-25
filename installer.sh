@@ -206,9 +206,14 @@ opcache.enable = 1
 opcache.memory_consumption = 64
 opcache.max_accelerated_files = 10000
 opcache.validate_timestamps = 1
+opcache.jit = disable
+; Die Web-App startet keine Programme. Gilt nur für FPM, nicht für artisan,
+; Composer und den Scheduler.
+disable_functions = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec
+display_errors = Off
+session.use_strict_mode = 1
 EOF
-    systemctl enable --now "php${PHP_VERSION}-fpm"
-    systemctl restart "php${PHP_VERSION}-fpm"
+    restrict_php_fpm
 
     # ---------------------------------------------------------------- Composer
     step "Composer installieren"
@@ -628,6 +633,40 @@ validate_settings() {
 conf_get() {
     [ -f "$CONF_DIR/recordloom.conf" ] || return 0
     sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$CONF_DIR/recordloom.conf" | tail -n1
+}
+
+# PHP-FPM per systemd einschränken und (neu) starten. In manchen Containern
+# (LXC) startet der Dienst damit nicht, dann bleibt es ohne Einschränkungen.
+restrict_php_fpm() {
+    local service="php${PHP_VERSION}-fpm"
+    local dir="/etc/systemd/system/${service}.service.d"
+    local dropin="$dir/recordloom.conf"
+    install -d -m 755 "$dir"
+    {
+        echo '# Generiert von deployLaravel/installer.sh'
+        echo '[Service]'
+        echo 'NoNewPrivileges=yes'
+        echo 'ProtectSystem=full'
+        # Beides würde eine App unter diesen Verzeichnissen unsichtbar machen.
+        case "$APP_DIR" in
+            /tmp/* | /var/tmp/*) ;;
+            *) echo 'PrivateTmp=yes' ;;
+        esac
+        case "$APP_DIR" in
+            /home/*) ;;
+            *) echo 'ProtectHome=yes' ;;
+        esac
+    } >"$dropin"
+    chmod 644 "$dropin"
+    systemctl daemon-reload
+    systemctl enable "$service"
+    if ! systemctl restart "$service" || ! systemctl is-active --quiet "$service"; then
+        rm -f "$dropin"
+        systemctl daemon-reload
+        systemctl reset-failed "$service" || true
+        systemctl restart "$service"
+        warn "$service startet mit den systemd-Einschränkungen nicht - sie wurden entfernt (in LXC möglich)"
+    fi
 }
 
 # Sicherheitsupdates per unattended-upgrades einspielen, ohne automatischen
