@@ -808,6 +808,14 @@ Aus einem Klon (`git clone -b <branch> https://github.com/leshaze/deployLaravel.
 und `sudo ./deployLaravel/installer.sh`) wird automatisch das `deploy.sh`
 daneben verwendet.
 
+### Prüfungen in GitHub Actions
+
+Bei jedem Push und Pull-Request laufen `bash -n`, `shellcheck` und
+[gitleaks](https://github.com/gitleaks/gitleaks) über die ganze Historie
+(`.github/workflows/ci.yml`). Dependabot schlägt wöchentlich neue Versionen der
+Actions vor. Die gitleaks-Version samt Prüfsumme steht in der Workflow-Datei und
+wird von Hand erhöht.
+
 ## Dateien und Pfade
 
 | Was                         | Pfad                                                  |
