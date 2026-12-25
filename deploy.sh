@@ -91,7 +91,7 @@ main() {
 
     PHP_BIN="php${PHP_VERSION}"
     command -v "$PHP_BIN" >/dev/null || PHP_BIN=php
-    for tool in git composer npm node sqlite3 runuser ssh "$PHP_BIN"; do
+    for tool in git composer npm node sqlite3 runuser setsid ssh "$PHP_BIN"; do
         command -v "$tool" >/dev/null || { error "$tool fehlt - bitte zuerst installer.sh ausführen"; exit 1; }
     done
     PHP_FPM_SERVICE="$("$PHP_BIN" -r 'echo "php".PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION."-fpm";')"
@@ -699,9 +699,10 @@ conf_set() {
 # sudo, das aber in minimalen Containern fehlt) und mit beschreibbarem HOME
 # für die Caches von Composer und npm. Ältere Stände von recordLoom enthalten
 # noch Puppeteer; dessen Chrome-Download wird nicht gebraucht und schlägt auf
-# ARM fehl.
+# ARM fehl. setsid: Die Befehle laufen in einer eigenen Sitzung ohne das
+# Terminal des Aufrufers.
 as_app() {
-    runuser -u "$APP_USER" -- env -i \
+    setsid --wait runuser -u "$APP_USER" -- env -i \
         PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         LANG=C.UTF-8 \
         HOME="$APP_HOME" \

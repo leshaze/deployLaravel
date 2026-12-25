@@ -494,7 +494,9 @@ Deploy-Skript, PHP- und Node.js-Version), endet es nach wenigen Sekunden mit
 8. beendet es den Wartungsmodus (auch wenn ein Schritt fehlschlägt) und
    prüft `https://localhost/up`.
 
-Alle Befehle an der App laufen als `www-data`, dem Besitzer der App-Dateien.
+Alle Befehle an der App laufen als `www-data`, dem Besitzer der App-Dateien,
+und in einer eigenen Sitzung ohne Terminal (`setsid`). Strg+C wirkt deshalb
+erst, wenn der laufende Schritt fertig ist.
 Die Ausgabe jedes Laufs wird an `/var/log/recordloom-deploy.log` angehängt.
 Es läuft immer nur ein Deployment gleichzeitig.
 
