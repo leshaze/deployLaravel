@@ -501,7 +501,9 @@ Deploy-Skript, PHP- und Node.js-Version), endet es nach wenigen Sekunden mit
 4. führt es `composer install --no-dev` und `npm run build` aus; `npm ci`
    läuft nur, wenn sich `package-lock.json` oder Node.js geändert hat, und
    ohne die Install-Skripte der Pakete (`--ignore-scripts`),
-5. sichert es die SQLite-Datenbank nach `/var/backups/recordloom/`,
+5. sichert es die SQLite-Datenbank nach `/var/backups/recordloom/` und prüft
+   die Sicherung (`PRAGMA integrity_check`); ist sie fehlerhaft, bricht es vor
+   der Migration ab,
 6. führt es `php artisan migrate --force` aus,
 7. baut es die Laravel-Caches neu (`php artisan optimize`), schreibt den
    Cronjob für den Scheduler und lädt PHP-FPM neu,

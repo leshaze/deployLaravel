@@ -269,19 +269,23 @@ main() {
 
     if [ -s database/database.sqlite ]; then
         step "Datenbank sichern"
-        # sqlite3 läuft als www-data (liest eine Datei, die www-data gehört);
-        # root übernimmt nur das Ergebnis in das geschützte Verzeichnis.
-        local backup tmp_backup
+        # sqlite3 läuft als www-data (liest eine Datei, die www-data gehört).
+        # Auch das Ergebnis wird als www-data gelesen; root schreibt es nur in
+        # das geschützte Verzeichnis und prüft es dort.
+        local backup tmp_backup check
         backup="$BACKUP_DIR/database-$(date +%Y%m%d-%H%M%S).sqlite"
         tmp_backup="$APP_HOME/backup-$$.sqlite"
         as_app rm -f "$tmp_backup"
         as_app sqlite3 database/database.sqlite ".backup '$tmp_backup'"
-        if [ -L "$tmp_backup" ] || [ ! -f "$tmp_backup" ]; then
-            error "Sicherung der Datenbank fehlgeschlagen"
+        (umask 077 && as_app cat "$tmp_backup" >"$backup")
+        as_app rm -f "$tmp_backup"
+        check="$(sqlite3 "$backup" 'PRAGMA integrity_check' 2>&1)" || true
+        if [ "$check" != ok ]; then
+            rm -f "$backup"
+            error "Die Sicherung der Datenbank ist fehlerhaft - es wurde nicht migriert:"
+            printf '%s\n' "$check" | head -n 5 | sed 's/^/      /' >&2
             exit 1
         fi
-        install -o root -g root -m 600 "$tmp_backup" "$backup"
-        as_app rm -f "$tmp_backup"
         info "Sicherung: $backup"
         prune_backups 'database-*.sqlite'
     fi
